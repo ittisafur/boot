@@ -1,16 +1,31 @@
 # boot — one-click bootstrap host
 
-Hono worker for `boot.levantarlabs.com` (not deployed yet). Backed by one R2 bucket (`levantar-boot`).
+Hono worker for `boot.levantarlabs.com` (deployed). Backed by one R2 bucket (`levantar-boot`).
 
 | Route | Auth | Purpose |
 |---|---|---|
 | `GET /`, `GET /bootstrap.sh` | public, rate-limited | the stage-0 installer (`~/dotfiles/install/bootstrap.sh`, contains no secrets) |
-| `GET /secrets.age` | public, rate-limited | the age-encrypted secrets bundle |
+| `GET/HEAD /secrets.age` | bearer **or** `X-Boot-OTP: <6-digit code>` | the age-encrypted secrets bundle |
 | `PUT /secrets.age` (≤5 MB), `PUT /bootstrap.sh` (≤512 KB) | `Authorization: Bearer $BOOT_TOKEN` | publish from a trusted machine |
 | `GET/PUT /state/:machine/:key` (JSON ≤64 KB, names `[A-Za-z0-9._-]{1,64}`) | bearer | small per-machine state |
 
-The bundle is downloadable by anyone who knows the URL, so its only protection is the age passphrase:
-use 6+ random words (`secrets-export` lets age generate one if you leave the prompt empty).
+### Authenticator code (2FA) for the bundle
+
+`/secrets.age` needs either the bearer (trusted machines) or a current TOTP code (RFC 6238, SHA-1, 30 s, 6 digits,
+steps -1/0/+1) in the `X-Boot-OTP` header. The seed is the base32 worker secret `TOTP_SECRET`
+(`wrangler secret put TOTP_SECRET`); if it is unset or too short the code path always rejects.
+
+| Response | Meaning |
+|---|---|
+| 401 `code required` | no bearer and no `X-Boot-OTP` header |
+| 401 `invalid code` | wrong code, or a time-step that was already used (replay) |
+| 429 `locked` + `Retry-After` | 10 failed codes within an hour: code path locked for an hour |
+| 200 | the bundle |
+
+State (last accepted step, failure count, lock) lives in one global SQLite Durable Object, `OtpGuard`
+(binding `OTP_GUARD`). The lock only affects the code path; the bearer always works, so recovery from a lockout or a
+lost phone is: use the bearer from a trusted machine (or reset the seed with `wrangler secret put TOTP_SECRET`).
+Codes and seeds are never logged. The age passphrase is still required after download.
 
 ## Use
 
@@ -28,7 +43,8 @@ curl -fsSL https://boot.levantarlabs.com | sh
 
 ```sh
 npm install && npm run typecheck
-wrangler dev --local --port 8799 --persist-to /tmp/boot-state --var BOOT_TOKEN:some-long-dummy-token
+scripts/test-local.sh                 # starts wrangler dev --local with test-only values and asserts the OTP behaviour
+node scripts/totp.mjs <BASE32_SEED>   # current code for a seed (or $TOTP_SECRET)
 ```
 
 ## Deploying (manual, when you are ready)
@@ -36,8 +52,8 @@ wrangler dev --local --port 8799 --persist-to /tmp/boot-state --var BOOT_TOKEN:s
 ```sh
 wrangler r2 bucket create levantar-boot
 wrangler secret put BOOT_TOKEN            # long random; also store as: token-set boot
-# add the routes entry from wrangler.jsonc, then:
-wrangler deploy
+wrangler secret put TOTP_SECRET           # base32 seed (see dotfiles boot-otp-setup)
+wrangler deploy                           # also applies the OtpGuard Durable Object migration
 ```
 
 Rate limiting in the worker is a best-effort per-isolate counter (30 GETs/min/IP). For real enforcement add a

@@ -1,9 +1,12 @@
 import { Hono } from "hono";
+import { DurableObject } from "cloudflare:workers";
 
 type Env = {
   Bindings: {
     BUCKET: R2Bucket;
     BOOT_TOKEN: string; // wrangler secret; bearer for every write and for /state
+    TOTP_SECRET?: string; // wrangler secret; base32 TOTP seed. Unset/short => OTP path always rejects
+    OTP_GUARD: DurableObjectNamespace<OtpGuard>; // single global instance: replay + lockout state
   };
 };
 
@@ -51,18 +54,131 @@ function rateLimited(ip: string): boolean {
 
 const noStore = { "Cache-Control": "no-store" };
 
+// ---- TOTP (RFC 6238, HMAC-SHA1, 30 s, 6 digits) ----------------------------
+
+const TOTP_STEP_S = 30;
+const TOTP_MIN_SEED_BYTES = 10; // 80 bits; anything shorter is treated as unset
+
+function base32Decode(s: string): Uint8Array | null {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  const clean = s.replace(/[\s=-]/g, "").toUpperCase();
+  const out: number[] = [];
+  let bits = 0;
+  let value = 0;
+  for (const ch of clean) {
+    const i = alphabet.indexOf(ch);
+    if (i < 0) return null;
+    value = (value << 5) | i;
+    bits += 5;
+    if (bits >= 8) {
+      out.push((value >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  return new Uint8Array(out);
+}
+
+async function hotp(key: CryptoKey, counter: number): Promise<string> {
+  const msg = new ArrayBuffer(8);
+  const dv = new DataView(msg);
+  dv.setUint32(0, Math.floor(counter / 0x100000000));
+  dv.setUint32(4, counter >>> 0);
+  const h = new Uint8Array(await crypto.subtle.sign("HMAC", key, msg));
+  const o = h[19] & 0x0f;
+  const n = ((h[o] & 0x7f) << 24) | (h[o + 1] << 16) | (h[o + 2] << 8) | h[o + 3];
+  return String(n % 1_000_000).padStart(6, "0");
+}
+
+/**
+ * Returns the time-step the code matches (current step +-1), or null.
+ * Compares against all three steps without early exit; a missing or short seed
+ * never matches (fail closed).
+ */
+async function totpMatch(code: string, seedB32: string | undefined, nowMs = Date.now()): Promise<number | null> {
+  const seed = seedB32 ? base32Decode(seedB32) : null;
+  if (!seed || seed.length < TOTP_MIN_SEED_BYTES || !/^\d{6}$/.test(code)) return null;
+  const key = await crypto.subtle.importKey("raw", seed, { name: "HMAC", hash: "SHA-1" }, false, ["sign"]);
+  const now = Math.floor(nowMs / 1000 / TOTP_STEP_S);
+  let matched: number | null = null;
+  for (const step of [now - 1, now, now + 1]) {
+    const want = enc.encode(await hotp(key, step));
+    const got = enc.encode(code);
+    let diff = 0;
+    for (let i = 0; i < want.length; i++) diff |= want[i] ^ got[i];
+    if (diff === 0) matched = step;
+  }
+  return matched;
+}
+
+// ---- OtpGuard: global replay + lockout state -------------------------------
+
+const MAX_FAILS = 10;
+const FAIL_WINDOW_MS = 3_600_000;
+
+export type OtpVerdict = { status: "ok" | "invalid" | "locked"; retryAfter?: number };
+
+export class OtpGuard extends DurableObject<Record<string, never>> {
+  constructor(ctx: DurableObjectState, env: Record<string, never>) {
+    super(ctx, env);
+    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS fails (ts INTEGER NOT NULL)");
+    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v INTEGER NOT NULL)");
+  }
+
+  private get(k: string): number {
+    const r = this.ctx.storage.sql.exec("SELECT v FROM kv WHERE k = ?", k).toArray();
+    return r.length ? (r[0].v as number) : 0;
+  }
+  private set(k: string, v: number) {
+    this.ctx.storage.sql.exec("INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", k, v);
+  }
+
+  /** matchedStep: time-step the presented code matched, or null if it matched none. */
+  async attempt(matchedStep: number | null): Promise<OtpVerdict> {
+    const sql = this.ctx.storage.sql;
+    const now = Date.now();
+    const lockedUntil = this.get("locked_until");
+    if (lockedUntil > now) return { status: "locked", retryAfter: Math.ceil((lockedUntil - now) / 1000) };
+
+    if (matchedStep !== null && matchedStep > this.get("last_step")) {
+      this.set("last_step", matchedStep);
+      return { status: "ok" };
+    }
+
+    // wrong code, or a replayed/older step: both count as a failure
+    sql.exec("DELETE FROM fails WHERE ts < ?", now - FAIL_WINDOW_MS);
+    sql.exec("INSERT INTO fails (ts) VALUES (?)", now);
+    const n = sql.exec("SELECT COUNT(*) AS n FROM fails").one().n as number;
+    if (n >= MAX_FAILS) {
+      this.set("locked_until", now + FAIL_WINDOW_MS);
+      sql.exec("DELETE FROM fails");
+    }
+    return { status: "invalid" };
+  }
+}
+
 // ---- auth + limits middleware ---------------------------------------------
 
 // Default-deny: only these exact GET/HEAD paths are public. Everything else
 // (every write, /state/*, unknown paths, any other method) needs the bearer.
 // Hono serves HEAD through the GET handlers, so HEAD must follow the same rule.
-const PUBLIC_PATHS = new Set(["/", "/bootstrap.sh", "/secrets.age"]);
+const PUBLIC_PATHS = new Set(["/", "/bootstrap.sh"]);
 
 app.use("*", async (c, next) => {
   const isRead = c.req.method === "GET" || c.req.method === "HEAD";
   const isPublic = isRead && PUBLIC_PATHS.has(c.req.path);
 
-  if (isPublic) {
+  if (isRead && c.req.path === "/secrets.age") {
+    // Bearer (trusted machine) always works and is never affected by the OTP lock.
+    if (!(await tokenOk(c.req.header("Authorization"), c.env.BOOT_TOKEN))) {
+      const code = c.req.header("X-Boot-OTP");
+      if (!code) return c.text("code required\n", 401, noStore);
+      const step = await totpMatch(code.trim(), c.env.TOTP_SECRET);
+      if (!c.env.TOTP_SECRET) return c.text("invalid code\n", 401, noStore);
+      const v = await c.env.OTP_GUARD.get(c.env.OTP_GUARD.idFromName("global")).attempt(step);
+      if (v.status === "locked") return c.text("locked\n", 429, { "Retry-After": String(v.retryAfter ?? 3600), ...noStore });
+      if (v.status !== "ok") return c.text("invalid code\n", 401, noStore);
+    }
+  } else if (isPublic) {
     const ip = c.req.header("CF-Connecting-IP") ?? "local";
     if (rateLimited(ip)) return c.text("rate limited\n", 429, { "Retry-After": "60", ...noStore });
   } else if (!(await tokenOk(c.req.header("Authorization"), c.env.BOOT_TOKEN))) {
