@@ -5,8 +5,9 @@ Hono worker for `boot.levantarlabs.com` (deployed). Backed by one R2 bucket (`le
 | Route | Auth | Purpose |
 |---|---|---|
 | `GET /`, `GET /bootstrap.sh` | public, rate-limited | the stage-0 installer (`~/dotfiles/install/bootstrap.sh`, contains no secrets) |
-| `GET/HEAD /secrets.age` | bearer **or** `X-Boot-OTP: <6-digit code>` | the age-encrypted secrets bundle |
+| `GET/HEAD /secrets.age` | bearer **or** `X-Boot-OTP: <6-digit code or backup phrase>` | the age-encrypted secrets bundle |
 | `PUT /secrets.age` (≤5 MB), `PUT /bootstrap.sh` (≤512 KB) | `Authorization: Bearer $BOOT_TOKEN` | publish from a trusted machine |
+| `PUT /otp-backup-codes` (JSON ≤8 KB) | bearer | replace all single-use backup phrase hashes |
 | `GET/PUT /state/:machine/:key` (JSON ≤64 KB, names `[A-Za-z0-9._-]{1,64}`) | bearer | small per-machine state |
 
 ### Authenticator code (2FA) for the bundle
@@ -51,9 +52,30 @@ Lockout:
 Diagnostics (bearer only, never expose the seed, codes or client keys):
 - `GET /otp-status` returns `seedSet`, `seedBytes`, `seedValid`, `serverTimeIso`, `serverUnixSeconds`, `currentStep`,
   `windowSteps` (`[-1,0]`), `lastAcceptedStep`, `globalFailsLastHour`, `globalFailsLast24h`, `globalLockedUntilIso`, `lockedClientCount`,
-  `trackedClientCount`. Use it to check clock skew, seed length and lock state.
+  `trackedClientCount`, `backupCodesTotal`, `backupCodesRemaining` (numbers only). Use it to check clock skew, seed length and lock state.
 - `POST /otp-unlock` clears all failure rows, client locks and the global lock (the last accepted step is kept, so
   replay protection stays) and returns `{ok:true, cleared:{...}}`. This is the recovery for self-lockout.
+
+### Backup phrases (single-use alternative to the code)
+
+`X-Boot-OTP` may instead carry a backup phrase (header max 100 chars). Normalisation, applied on both sides: trim,
+lower-case, replace any run of spaces/underscores/hyphens with one `-`. A valid phrase is 6 words of `[a-z]{2,12}`
+joined by `-` (e.g. `alpha-bravo-charlie-delta-echo-foxtrot`); anything else is `401 invalid code` without touching
+the database. A header of exactly 6 digits is always treated as a TOTP code.
+
+The server only stores hashes: table `backup_codes(salt, hash, used_at)` in `OtpGuard`. A row's `hash` is the
+lower-case hex SHA-256 of the UTF-8 string `saltHex + ":" + normalizedPhrase` (`salt` is 32 hex chars). Verification
+checks every unused row (max 20) in constant time per comparison. A match burns the row atomically (`used_at` set) and
+succeeds like a valid TOTP; a used code is `401 invalid code`. With no rows it fails closed.
+
+Failures (wrong or used phrase) share the exact failure accounting and lockout of TOTP failures (per-/64 5/hour,
+global 20/hour and 100/24 h, 429 + `Retry-After`); a success counts as a success. The bearer stays exempt. Plaintext
+phrases are never stored or logged: setup sends hashes, and a presented phrase is hashed immediately.
+
+`PUT /otp-backup-codes` (bearer, body max 8 KB, `GET` not allowed) with
+`{"codes":[{"salt":"<32 lower-hex>","hash":"<64 lower-hex>"}, ...]}` (0 to 20 entries) replaces ALL rows and clears used
+flags; returns `{ok:true,count:N}` (400 on any malformed body). `POST /otp-unlock` never restores used codes.
+`scripts/backup-hash.mjs` computes hashes the same way.
 
 Codes and seeds are never logged. The age passphrase is still required after download.
 

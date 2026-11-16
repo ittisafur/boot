@@ -115,6 +115,33 @@ async function totpMatch(code: string, seedB32: string | undefined, nowMs = Date
   return matched;
 }
 
+// ---- backup phrases (single-use alternative to the TOTP code) ---------------
+
+const MAX_OTP_HEADER = 100;
+const MAX_BACKUP_CODES = 20;
+const MAX_BACKUP_BODY = 8 * 1024;
+
+/** trim, lower-case, collapse runs of space/underscore/hyphen to one "-". */
+function normalizePhrase(s: string): string {
+  return s.trim().toLowerCase().replace(/[ _-]+/g, "-");
+}
+/** Normalised phrase if it is exactly 6 words of [a-z]{2,12}, else null. */
+function parsePhrase(s: string): string | null {
+  const p = normalizePhrase(s);
+  return /^[a-z]{2,12}(-[a-z]{2,12}){5}$/.test(p) ? p : null;
+}
+const toHex = (b: ArrayBuffer) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
+/** lower-case hex SHA-256 of UTF-8 `saltHex + ":" + normalizedPhrase` */
+async function phraseHash(saltHex: string, phrase: string): Promise<string> {
+  return toHex(await crypto.subtle.digest("SHA-256", enc.encode(`${saltHex}:${phrase}`)));
+}
+function ctEqualStr(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
+}
+
 // ---- OtpGuard: replay + per-client and global lockout state -----------------
 
 // Failures are tracked per client key (clientKey(): IPv6 -> /64, IPv4 -> /32) so
@@ -131,6 +158,7 @@ const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 const MAX_TRACKED_IPS = 5000;
 
+export type OtpCredential = { kind: "totp"; step: number | null } | { kind: "phrase"; phrase: string };
 export type OtpVerdict = { status: "ok" | "invalid" | "locked"; retryAfter?: number };
 
 export class OtpGuard extends DurableObject<Record<string, never>> {
@@ -141,6 +169,7 @@ export class OtpGuard extends DurableObject<Record<string, never>> {
     sql.exec("CREATE TABLE IF NOT EXISTS ip_fails (ip TEXT NOT NULL, ts INTEGER NOT NULL)");
     sql.exec("CREATE INDEX IF NOT EXISTS ip_fails_ip ON ip_fails (ip)");
     sql.exec("CREATE TABLE IF NOT EXISTS ip_locks (ip TEXT PRIMARY KEY, until INTEGER NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS backup_codes (salt TEXT, hash TEXT, used_at INTEGER NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v INTEGER NOT NULL)");
   }
 
@@ -179,6 +208,8 @@ export class OtpGuard extends DurableObject<Record<string, never>> {
     globalLockedUntilIso: string | null;
     lockedClientCount: number;
     trackedClientCount: number;
+    backupCodesTotal: number;
+    backupCodesRemaining: number;
   }> {
     const sql = this.ctx.storage.sql;
     const now = Date.now();
@@ -196,7 +227,35 @@ export class OtpGuard extends DurableObject<Record<string, never>> {
         now - HOUR_MS,
         now,
       ),
+      backupCodesTotal: n("SELECT COUNT(*) AS n FROM backup_codes"),
+      backupCodesRemaining: n("SELECT COUNT(*) AS n FROM backup_codes WHERE used_at IS NULL"),
     };
+  }
+
+  /** Replaces ALL backup rows (clears used flags). Input is pre-validated by the caller; only hashes are stored. */
+  async setBackupCodes(codes: { salt: string; hash: string }[]): Promise<number> {
+    const sql = this.ctx.storage.sql;
+    this.ctx.storage.transactionSync(() => {
+      sql.exec("DELETE FROM backup_codes");
+      for (const c of codes) sql.exec("INSERT INTO backup_codes (salt, hash, used_at) VALUES (?, ?, NULL)", c.salt, c.hash);
+    });
+    return codes.length;
+  }
+
+  /** Checks every unused row (no early exit); burns the match atomically. Fails closed with no rows. */
+  private async phraseOk(phrase: string, now: number): Promise<boolean> {
+    const sql = this.ctx.storage.sql;
+    const rows = sql
+      .exec("SELECT rowid AS id, salt, hash FROM backup_codes WHERE used_at IS NULL LIMIT ?", MAX_BACKUP_CODES)
+      .toArray();
+    let hit: number | null = null;
+    for (const r of rows) {
+      const h = await phraseHash(r.salt as string, phrase);
+      if (ctEqualStr(h, r.hash as string)) hit = r.id as number;
+    }
+    if (hit === null) return false;
+    // atomic burn: only one concurrent request can flip used_at from NULL
+    return sql.exec("UPDATE backup_codes SET used_at = ? WHERE rowid = ? AND used_at IS NULL", now, hit).rowsWritten === 1;
   }
 
   /** Self-lockout recovery: clears failures and locks, keeps last_step (replay protection). */
@@ -216,8 +275,8 @@ export class OtpGuard extends DurableObject<Record<string, never>> {
     return cleared;
   }
 
-  /** matchedStep: time-step the presented code matched, or null if it matched none. ip: raw CF-Connecting-IP (normalised via clientKey). */
-  async attempt(matchedStep: number | null, rawIp: string): Promise<OtpVerdict> {
+  /** cred: TOTP step the code matched (or null), or a normalised backup phrase. ip: raw CF-Connecting-IP (normalised via clientKey). */
+  async attempt(cred: OtpCredential, rawIp: string): Promise<OtpVerdict> {
     const sql = this.ctx.storage.sql;
     const now = Date.now();
     const ip = clientKey(rawIp);
@@ -228,12 +287,16 @@ export class OtpGuard extends DurableObject<Record<string, never>> {
     const ipLock = sql.exec("SELECT until FROM ip_locks WHERE ip = ?", ip).toArray();
     if (ipLock.length) return { status: "locked", retryAfter: Math.ceil(((ipLock[0].until as number) - now) / 1000) };
 
-    if (matchedStep !== null && matchedStep > this.get("last_step")) {
-      this.set("last_step", matchedStep);
+    if (cred.kind === "totp") {
+      if (cred.step !== null && cred.step > this.get("last_step")) {
+        this.set("last_step", cred.step);
+        return { status: "ok" };
+      }
+    } else if (await this.phraseOk(cred.phrase, now)) {
       return { status: "ok" };
     }
 
-    // wrong code, or a replayed/older step: both count as a failure
+    // wrong code, replayed step, wrong or used phrase: all count as a failure
     sql.exec("INSERT INTO ip_fails (ip, ts) VALUES (?, ?)", ip, now);
     sql.exec("INSERT INTO fails (ts) VALUES (?)", now);
     const ipN = sql.exec("SELECT COUNT(*) AS n FROM ip_fails WHERE ip = ?", ip).one().n as number;
@@ -271,10 +334,18 @@ app.use("*", async (c, next) => {
     if (!(await tokenOk(c.req.header("Authorization"), c.env.BOOT_TOKEN))) {
       const code = c.req.header("X-Boot-OTP");
       if (!code) return c.text("code required\n", 401, noStore);
-      const step = await totpMatch(code.trim(), c.env.TOTP_SECRET);
-      if (!c.env.TOTP_SECRET) return c.text("invalid code\n", 401, noStore);
+      if (code.length > MAX_OTP_HEADER) return c.text("invalid code\n", 401, noStore);
+      let cred: OtpCredential;
+      if (/^\d{6}$/.test(code.trim())) {
+        if (!c.env.TOTP_SECRET) return c.text("invalid code\n", 401, noStore);
+        cred = { kind: "totp", step: await totpMatch(code.trim(), c.env.TOTP_SECRET) };
+      } else {
+        const phrase = parsePhrase(code);
+        if (!phrase) return c.text("invalid code\n", 401, noStore); // malformed: never touches the DB
+        cred = { kind: "phrase", phrase };
+      }
       const ip = c.req.header("CF-Connecting-IP") ?? "";
-      const v = await c.env.OTP_GUARD.get(c.env.OTP_GUARD.idFromName("global")).attempt(step, ip);
+      const v = await c.env.OTP_GUARD.get(c.env.OTP_GUARD.idFromName("global")).attempt(cred, ip);
       if (v.status === "locked") return c.text("locked\n", 429, { "Retry-After": String(Math.min(v.retryAfter ?? 3600, 86_400)), ...noStore });
       if (v.status !== "ok") return c.text("invalid code\n", 401, noStore);
     }
@@ -323,6 +394,30 @@ app.get("/otp-status", async (c) => {
 });
 
 app.post("/otp-unlock", async (c) => c.json({ ok: true, cleared: await otpGuard(c).unlock() }, 200, noStore));
+
+app.put("/otp-backup-codes", async (c) => {
+  const len = Number(c.req.header("Content-Length") ?? "0");
+  if (len > MAX_BACKUP_BODY) return c.text("too large\n", 413, noStore);
+  const text = await c.req.text();
+  if (enc.encode(text).byteLength > MAX_BACKUP_BODY) return c.text("too large\n", 413, noStore);
+  let j: any;
+  try {
+    j = JSON.parse(text);
+  } catch {
+    return c.text("body must be JSON\n", 400, noStore);
+  }
+  const codes = j?.codes;
+  const ok =
+    j && typeof j === "object" && Array.isArray(codes) && codes.length <= MAX_BACKUP_CODES &&
+    codes.every(
+      (x: any) =>
+        x && typeof x === "object" && typeof x.salt === "string" && /^[0-9a-f]{32}$/.test(x.salt) &&
+        typeof x.hash === "string" && /^[0-9a-f]{64}$/.test(x.hash),
+    );
+  if (!ok) return c.text("bad codes\n", 400, noStore);
+  const count = await otpGuard(c).setBackupCodes(codes.map((x: any) => ({ salt: x.salt, hash: x.hash })));
+  return c.json({ ok: true, count }, 200, noStore);
+});
 
 // ---- bearer writes ---------------------------------------------------------
 

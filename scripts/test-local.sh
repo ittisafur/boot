@@ -139,6 +139,58 @@ check "otp-unlock with bearer" 200 "$(code -X POST "${AUTH[@]}" "$URL/otp-unlock
 check "valid code works after unlock" 200 "$(code "${L[@]}" -H "X-Boot-OTP: $(otp)" "$URL/secrets.age")"
 stop_server
 
+echo "== scenario 4: backup phrases (fresh state) =="
+start_server
+seed_server
+AUTH=(-H "Authorization: Bearer $TEST_TOKEN")
+PH1="alpha-bravo-charlie-delta-echo-foxtrot"
+PH2="golf-hotel-india-juliet-kilo-lima"
+PH3="mike-november-oscar-papa-quebec-romeo"
+body_json() { node scripts/backup-hash.mjs json "$@"; }
+BODY="$(body_json "$PH1" "$PH2" "$PH3")"
+put_codes() { code -X PUT "$@" -H 'Content-Type: application/json' "$URL/otp-backup-codes"; }
+check "PUT backup codes without bearer" 401 "$(put_codes --data "$BODY")"
+check "PUT backup codes malformed JSON" 400 "$(put_codes "${AUTH[@]}" --data 'nope')"
+check "PUT backup codes bad hash" 400 "$(put_codes "${AUTH[@]}" --data '{"codes":[{"salt":"00112233445566778899aabbccddeeff","hash":"zz"}]}')"
+check "PUT backup codes not an array" 400 "$(put_codes "${AUTH[@]}" --data '{"codes":{}}')"
+check "GET backup codes not allowed" 404 "$(code "${AUTH[@]}" "$URL/otp-backup-codes")"
+check "PUT backup codes valid" 200 "$(put_codes "${AUTH[@]}" --data "$BODY")"
+check "PUT backup codes count" '{"ok":true,"count":3}' "$(curl -s -X PUT "${AUTH[@]}" --data "$BODY" "$URL/otp-backup-codes")"
+stj() { curl -s "${AUTH[@]}" "$URL/otp-status" | node -e 'const j=JSON.parse(require("fs").readFileSync(0,"utf8"));process.stdout.write(String(j[process.argv[1]]))' "$1"; }
+check "status total" 3 "$(stj backupCodesTotal)"
+check "status remaining before use" 3 "$(stj backupCodesRemaining)"
+check "phrase accepted once" 200 "$(code -H "X-Boot-OTP: $PH1" "$URL/secrets.age")"
+check "phrase rejected when reused" 401 "$(code -H "X-Boot-OTP: $PH1" "$URL/secrets.age")"
+body="$(curl -s -H "X-Boot-OTP: $PH1" "$URL/secrets.age")"; check "used phrase body" "invalid code" "$body"
+check "status remaining after use" 2 "$(stj backupCodesRemaining)"
+st="$(curl -s "${AUTH[@]}" "$URL/otp-status")"
+leak=no
+for w in "$PH1" "$PH2" alpha-bravo; do echo "$st" | grep -q "$w" && leak=yes; done
+echo "$st" | grep -qiE '[0-9a-f]{32}' && leak=yes
+check "status leaks no phrase/hash/salt" no "$leak"
+check "unnormalised phrase matches" 200 "$(code -H "X-Boot-OTP:   Golf  Hotel_india-JULIET kilo__lima " "$URL/secrets.age")"
+check "TOTP works alongside" 200 "$(code -H "X-Boot-OTP: $(otp)" "$URL/secrets.age")"
+check "malformed phrase rejected" 401 "$(code -H "X-Boot-OTP: only-three-words" "$URL/secrets.age")"
+check "overlong header rejected" 401 "$(code -H "X-Boot-OTP: $(printf 'a%.0s' $(seq 120))" "$URL/secrets.age")"
+check "bearer GET unaffected" 200 "$(code "${AUTH[@]}" "$URL/secrets.age")"
+check "unlock keeps used codes used" 200 "$(code -X POST "${AUTH[@]}" "$URL/otp-unlock")"
+check "used phrase still rejected after unlock" 401 "$(code -H "X-Boot-OTP: $PH1" "$URL/secrets.age")"
+check "status remaining after unlock" 1 "$(stj backupCodesRemaining)"
+stop_server
+
+echo "== scenario 4b: wrong phrases share the per-/64 lock (fresh state) =="
+start_server
+seed_server
+check "4b: PUT codes" 200 "$(put_codes "${AUTH[@]}" --data "$BODY")"
+Q1=(-H "CF-Connecting-IP: 2001:db8:cccc:1::1")
+Q2=(-H "CF-Connecting-IP: 2001:db8:cccc:1::2")
+for i in $(seq 5); do code "${Q1[@]}" -H "X-Boot-OTP: wrong-phrase-number-$(printf 'x%.0s' $(seq $i))y-here-now" "$URL/secrets.age" >/dev/null; done
+check "5 wrong phrases lock /64 for a valid TOTP" 429 "$(code "${Q2[@]}" -H "X-Boot-OTP: $(otp)" "$URL/secrets.age")"
+check "5 wrong phrases lock /64 for a valid phrase" 429 "$(code "${Q2[@]}" -H "X-Boot-OTP: $PH2" "$URL/secrets.age")"
+check "other client's valid phrase still works" 200 "$(code -H "CF-Connecting-IP: 192.0.2.5" -H "X-Boot-OTP: $PH3" "$URL/secrets.age")"
+check "4b: bearer GET while locked" 200 "$(code "${Q1[@]}" "${AUTH[@]}" "$URL/secrets.age")"
+stop_server
+
 echo "NOTE: the 100-failures/24h cap is not exercised locally (needs 100 failures spread over >1 h of lock cycles)."
 [ "$fail" = 0 ] && echo "ALL PASS" || echo "SOME FAILED"
 exit "$fail"
