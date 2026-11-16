@@ -191,6 +191,31 @@ check "other client's valid phrase still works" 200 "$(code -H "CF-Connecting-IP
 check "4b: bearer GET while locked" 200 "$(code "${Q1[@]}" "${AUTH[@]}" "$URL/secrets.age")"
 stop_server
 
+burst() { # ip header-fn-prefix: fires 40 parallel wrong guesses; prints "<n401> <n429> <other>"
+  local ip="$1" kind="$2" d pids=""; d="$(mktemp -d)"
+  for i in $(seq 40); do
+    if [ "$kind" = phrase ]; then v="wrong-phrase-number-burst-w$(printf "\\$(printf '%03o' $((96 + i % 26 + 1)))")$(printf "\\$(printf '%03o' $((96 + i / 26 + 1)))")-here"; else v="$(printf '%06d' $((i + 100)))"; fi
+    curl -s -o /dev/null -w '%{http_code}\n' -H "CF-Connecting-IP: $ip" -H "X-Boot-OTP: $v" "$URL/secrets.age" >"$d/$i" &
+    pids="$pids $!"
+  done
+  wait $pids
+  cat "$d"/* | sort | uniq -c | awk '{c[$2]=$1} END{printf "%d %d %d", c[401]+0, c[429]+0, 40-c[401]-c[429]}'
+}
+echo "== scenario 5: parallel guesses cannot beat the lockout (fresh state per burst) =="
+for kind in phrase totp; do
+  start_server
+  seed_server
+  check "5-$kind: PUT codes" 200 "$(put_codes "${AUTH[@]}" --data "$BODY")"
+  read -r n401 n429 nother <<EOF2
+$(burst 203.0.113.50 "$kind")
+EOF2
+  echo "INFO burst $kind: 401=$n401 429=$n429 other=$nother"
+  check "5-$kind: at most 5 invalid under concurrency" yes "$([ "$n401" -le 5 ] && [ "$nother" = 0 ] && echo yes || echo no)"
+  check "5-$kind: rest are 429" yes "$([ "$n429" -ge 35 ] && echo yes || echo no)"
+  check "5-$kind: other client valid phrase still works" 200 "$(code -H "CF-Connecting-IP: 192.0.2.77" -H "X-Boot-OTP: $PH3" "$URL/secrets.age")"
+  stop_server
+done
+
 echo "NOTE: the 100-failures/24h cap is not exercised locally (needs 100 failures spread over >1 h of lock cycles)."
 [ "$fail" = 0 ] && echo "ALL PASS" || echo "SOME FAILED"
 exit "$fail"

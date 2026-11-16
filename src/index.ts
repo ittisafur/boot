@@ -277,6 +277,13 @@ export class OtpGuard extends DurableObject<Record<string, never>> {
 
   /** cred: TOTP step the code matched (or null), or a normalised backup phrase. ip: raw CF-Connecting-IP (normalised via clientKey). */
   async attempt(cred: OtpCredential, rawIp: string): Promise<OtpVerdict> {
+    // Hashing awaits a non-storage promise, which does NOT hold the input gate, so
+    // parallel guesses could all pass the lock check before any failure is recorded.
+    // blockConcurrencyWhile makes lock check + verification + accounting one critical section.
+    return this.ctx.blockConcurrencyWhile(() => this.attemptLocked(cred, rawIp));
+  }
+
+  private async attemptLocked(cred: OtpCredential, rawIp: string): Promise<OtpVerdict> {
     const sql = this.ctx.storage.sql;
     const now = Date.now();
     const ip = clientKey(rawIp);
