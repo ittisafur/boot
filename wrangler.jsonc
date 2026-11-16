@@ -1,0 +1,11 @@
+{
+  "name": "boot",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-09-01",
+  // Created by hand when you are ready: wrangler r2 bucket create levantar-boot
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "levantar-boot" }],
+  // Add when deploying (not deployed yet):
+  // "routes": [{ "pattern": "boot.levantarlabs.com", "custom_domain": true }],
+  // Secret (never in this file):  wrangler secret put BOOT_TOKEN
+  "observability": { "enabled": true }
+}

@@ -1,0 +1,19 @@
+{
+  "name": "boot",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "boot.levantarlabs.com: serves the one-click bootstrap script and the age-encrypted secrets bundle from R2.",
+  "scripts": {
+    "dev": "wrangler dev --local",
+    "typecheck": "tsc --noEmit",
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "hono": "^4.6.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250910.0",
+    "typescript": "^5.6.0"
+  }
+}
