@@ -12,8 +12,15 @@ Hono worker for `boot.levantarlabs.com` (deployed). Backed by one R2 bucket (`le
 ### Authenticator code (2FA) for the bundle
 
 `/secrets.age` needs either the bearer (trusted machines) or a current TOTP code (RFC 6238, SHA-1, 30 s, 6 digits,
-steps -1/0/+1) in the `X-Boot-OTP` header. The seed is the base32 worker secret `TOTP_SECRET`
+only the current and the previous step) in the `X-Boot-OTP` header. The seed is the base32 worker secret `TOTP_SECRET`
 (`wrangler secret put TOTP_SECRET`); if it is unset or too short the code path always rejects.
+
+Freshness window: a code is accepted only if it is from the server's current 30 s step or the one before, so it is at
+most 60 s old (and never newer than the server's clock). A code from a future step is rejected: the server clock is
+the authority, so a phone that runs ahead is refused instead of widening the window. Why: the old +-1 window let a
+code be up to ~90 s old and valid 30 s early, which only helped an attacker. Consequence: the phone clock must be
+within about 30 s of the server's (a phone that is behind by more than 30 s is rejected too). Server time is visible
+via `GET /otp-status` (`serverTimeIso`, bearer) and the `Date` header of any response.
 
 | Response | Meaning |
 |---|---|
@@ -31,7 +38,7 @@ Lockout:
   5 failed codes per rolling hour lock that key for the rest of the hour. A valid code from another client still works.
 - Global backstop across all clients: 20 failed codes per rolling hour lock the code path for everyone for the rest of
   that hour; 100 per rolling 24 h lock it until the 24 h window clears (`Retry-After` capped at 24 h).
-- Why: this bounds a brute force to ~100 guesses/day. With ~1e6 codes and 3 valid per window that is ~0.03% per day,
+- Why: this bounds a brute force to ~100 guesses/day. With ~1e6 codes and 2 valid per window that is ~0.03% per day,
   and the downloaded bundle still needs the age passphrase.
 - Trade-off: a distributed attacker (many /64s) can trip the global caps and lock new-machine installs until the
   window clears. Trusted machines are unaffected because they use the bearer.
@@ -43,7 +50,7 @@ Lockout:
 
 Diagnostics (bearer only, never expose the seed, codes or client keys):
 - `GET /otp-status` returns `seedSet`, `seedBytes`, `seedValid`, `serverTimeIso`, `serverUnixSeconds`, `currentStep`,
-  `lastAcceptedStep`, `globalFailsLastHour`, `globalFailsLast24h`, `globalLockedUntilIso`, `lockedClientCount`,
+  `windowSteps` (`[-1,0]`), `lastAcceptedStep`, `globalFailsLastHour`, `globalFailsLast24h`, `globalLockedUntilIso`, `lockedClientCount`,
   `trackedClientCount`. Use it to check clock skew, seed length and lock state.
 - `POST /otp-unlock` clears all failure rows, client locks and the global lock (the last accepted step is kept, so
   replay protection stays) and returns `{ok:true, cleared:{...}}`. This is the recovery for self-lockout.

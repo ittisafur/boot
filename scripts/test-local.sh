@@ -57,7 +57,7 @@ check "no code" 401 "$(code "$URL/secrets.age")"
 check "bad code" 401 "$(code -H 'X-Boot-OTP: 000000' "$URL/secrets.age")"
 body="$(curl -s -H 'X-Boot-OTP: 000001' "$URL/secrets.age")"; check "bad code body" "invalid code" "$body"
 
-# valid codes must use strictly increasing time-steps: -1 here, 0 for IP-B, +1 for the other /64 (server accepts +-1)
+# valid codes must use strictly increasing time-steps and only -1/0 are accepted: -1 here, 0 for IP-B (the other /64 gets a fresh state in scenario 1b)
 C="$(TOTP_STEP_OFFSET=-1 otp)"
 check "valid code" 200 "$(code -H "X-Boot-OTP: $C" "$URL/secrets.age")"
 check "replayed code" 401 "$(code -H "X-Boot-OTP: $C" "$URL/secrets.age")"
@@ -80,8 +80,27 @@ P3=(-H "CF-Connecting-IP: 2001:db8:bbbb:1::1")
 for i in $(seq 5); do code "${P1[@]}" -H "X-Boot-OTP: 00000$((i % 10))" "$URL/secrets.age" >/dev/null; done
 check "same /64: other address locked (valid code)" 429 "$(code "${P2[@]}" -H "X-Boot-OTP: $(TOTP_STEP_OFFSET=1 otp)" "$URL/secrets.age")"
 check "same /64: first address locked too" 429 "$(code "${P1[@]}" -H 'X-Boot-OTP: 000000' "$URL/secrets.age")"
-check "different /64 valid code still succeeds" 200 "$(code "${P3[@]}" -H "X-Boot-OTP: $(TOTP_STEP_OFFSET=1 otp)" "$URL/secrets.age")"
 check "bearer GET while /64 locked" 200 "$(code "${P1[@]}" -H "Authorization: Bearer $TEST_TOKEN" "$URL/secrets.age")"
+stop_server
+
+echo "== scenario 1b: different /64 unaffected by a locked /64 (fresh state) =="
+start_server
+seed_server
+for i in $(seq 5); do code "${P1[@]}" -H "X-Boot-OTP: 00000$((i % 10))" "$URL/secrets.age" >/dev/null; done
+check "1b: /64 locked" 429 "$(code "${P2[@]}" -H "X-Boot-OTP: $(otp)" "$URL/secrets.age")"
+check "different /64 valid code still succeeds" 200 "$(code "${P3[@]}" -H "X-Boot-OTP: $(otp)" "$URL/secrets.age")"
+stop_server
+
+echo "== scenario 1c: freshness window is exactly steps -1 and 0 (fresh state) =="
+start_server
+seed_server
+check "step now+1 (future) rejected" 401 "$(code -H "X-Boot-OTP: $(TOTP_STEP_OFFSET=1 otp)" "$URL/secrets.age")"
+body="$(curl -s -H "X-Boot-OTP: $(TOTP_STEP_OFFSET=1 otp)" "$URL/secrets.age")"; check "step now+1 body" "invalid code" "$body"
+check "step now-2 rejected" 401 "$(code -H "X-Boot-OTP: $(TOTP_STEP_OFFSET=-2 otp)" "$URL/secrets.age")"
+body="$(curl -s -H "X-Boot-OTP: $(TOTP_STEP_OFFSET=-2 otp)" "$URL/secrets.age")"; check "step now-2 body" "invalid code" "$body"
+check "step now-1 accepted on fresh state" 200 "$(code -H "X-Boot-OTP: $(TOTP_STEP_OFFSET=-1 otp)" "$URL/secrets.age")"
+check "step now accepted after now-1" 200 "$(code -H "X-Boot-OTP: $(otp)" "$URL/secrets.age")"
+check "step now-1 replay rejected" 401 "$(code -H "X-Boot-OTP: $(TOTP_STEP_OFFSET=-1 otp)" "$URL/secrets.age")"
 stop_server
 
 echo "== scenario 2: global hourly cap (fresh state) =="
@@ -106,8 +125,9 @@ check "otp-status with bearer" 200 "$(code "${AUTH[@]}" "$URL/otp-status")"
 st="$(curl -s "${AUTH[@]}" "$URL/otp-status")"
 check "status seedValid true" true "$(echo "$st" | node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(0,"utf8")).seedValid))')"
 leak=no
-for o in -1 0 1; do echo "$st" | grep -q "$(TOTP_STEP_OFFSET=$o otp)" && leak=yes; done
+for o in -2 -1 0 1; do echo "$st" | grep -q "$(TOTP_STEP_OFFSET=$o otp)" && leak=yes; done
 echo "$st" | grep -q "$TEST_SEED" && leak=yes
+check "status windowSteps" "[-1,0]" "$(echo "$st" | node -e 'process.stdout.write(JSON.stringify(JSON.parse(require("fs").readFileSync(0,"utf8")).windowSteps))')"
 check "status leaks no seed or valid code" no "$leak"
 L=(-H "CF-Connecting-IP: 203.0.113.77")
 for i in $(seq 5); do code "${L[@]}" -H "X-Boot-OTP: 00000$((i % 10))" "$URL/secrets.age" >/dev/null; done

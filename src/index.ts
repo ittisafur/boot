@@ -60,6 +60,7 @@ const noStore = { "Cache-Control": "no-store" };
 // ---- TOTP (RFC 6238, HMAC-SHA1, 30 s, 6 digits) ----------------------------
 
 const TOTP_STEP_S = 30;
+const TOTP_WINDOW_STEPS = [-1, 0]; // accepted step offsets relative to the server's current step
 const TOTP_MIN_SEED_BYTES = 10; // 80 bits; anything shorter is treated as unset
 
 function base32Decode(s: string): Uint8Array | null {
@@ -93,9 +94,10 @@ async function hotp(key: CryptoKey, counter: number): Promise<string> {
 }
 
 /**
- * Returns the time-step the code matches (current step +-1), or null.
- * Compares against all three steps without early exit; a missing or short seed
- * never matches (fail closed).
+ * Returns the time-step the code matches, or null. Only the current and the
+ * previous step are accepted (a code is at most 60 s old); a future step is
+ * rejected because the server clock is the authority. Compares against both
+ * steps without early exit; a missing or short seed never matches (fail closed).
  */
 async function totpMatch(code: string, seedB32: string | undefined, nowMs = Date.now()): Promise<number | null> {
   const seed = seedB32 ? base32Decode(seedB32) : null;
@@ -103,7 +105,7 @@ async function totpMatch(code: string, seedB32: string | undefined, nowMs = Date
   const key = await crypto.subtle.importKey("raw", seed, { name: "HMAC", hash: "SHA-1" }, false, ["sign"]);
   const now = Math.floor(nowMs / 1000 / TOTP_STEP_S);
   let matched: number | null = null;
-  for (const step of [now - 1, now, now + 1]) {
+  for (const step of TOTP_WINDOW_STEPS.map((d) => now + d)) {
     const want = enc.encode(await hotp(key, step));
     const got = enc.encode(code);
     let diff = 0;
@@ -119,7 +121,7 @@ async function totpMatch(code: string, seedB32: string | undefined, nowMs = Date
 // one attacker address cannot lock out everyone, and rotating inside a /64
 // cannot reset the counter. Two global caps are the brute-force backstop:
 // 20 failed codes per rolling hour and 100 per rolling 24 h across all clients,
-// i.e. at most ~100 guesses/day against ~1e6 codes with 3 valid per window
+// i.e. at most ~100 guesses/day against ~1e6 codes with 2 valid per window
 // (~0.03%/day). Trade-off: a distributed attacker can lock the code path for
 // new-machine installs until the window clears; trusted machines use the bearer.
 const MAX_FAILS_PER_KEY = 5; // per client key per rolling hour
@@ -312,6 +314,7 @@ app.get("/otp-status", async (c) => {
       serverTimeIso: new Date(nowMs).toISOString(),
       serverUnixSeconds: Math.floor(nowMs / 1000),
       currentStep: Math.floor(nowMs / 1000 / TOTP_STEP_S),
+      windowSteps: TOTP_WINDOW_STEPS,
       ...(await otpGuard(c).status()),
     },
     200,
