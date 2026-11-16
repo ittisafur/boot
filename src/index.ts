@@ -6,7 +6,7 @@ type Env = {
     BUCKET: R2Bucket;
     BOOT_TOKEN: string; // wrangler secret; bearer for every write and for /state
     TOTP_SECRET?: string; // wrangler secret; base32 TOTP seed. Unset/short => OTP path always rejects
-    OTP_GUARD: DurableObjectNamespace<OtpGuard>; // single global instance: replay + lockout state
+    OTP_GUARD: DurableObjectNamespace<OtpGuard>; // single global instance: replay + per-IP/global lockout state
   };
 };
 
@@ -110,18 +110,30 @@ async function totpMatch(code: string, seedB32: string | undefined, nowMs = Date
   return matched;
 }
 
-// ---- OtpGuard: global replay + lockout state -------------------------------
+// ---- OtpGuard: replay + per-client and global lockout state -----------------
 
-const MAX_FAILS = 10;
+// Failures are tracked per client IP so one attacker cannot lock out everyone
+// (a single global counter was an unauthenticated DoS on new-machine installs).
+// The global cap is only a brute-force backstop: 200 guesses/hour against ~1e6
+// codes with 3 valid per window is a negligible chance (~6e-4 per hour at most),
+// while a distributed attacker needs 200 failures to trip it. If it trips, the
+// code path is locked for everyone until the hour is over; the bearer still works.
+const MAX_FAILS_PER_IP = 5;
+const MAX_FAILS_GLOBAL = 200;
 const FAIL_WINDOW_MS = 3_600_000;
+const MAX_TRACKED_IPS = 5000;
 
 export type OtpVerdict = { status: "ok" | "invalid" | "locked"; retryAfter?: number };
 
 export class OtpGuard extends DurableObject<Record<string, never>> {
   constructor(ctx: DurableObjectState, env: Record<string, never>) {
     super(ctx, env);
-    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS fails (ts INTEGER NOT NULL)");
-    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v INTEGER NOT NULL)");
+    const sql = ctx.storage.sql;
+    sql.exec("CREATE TABLE IF NOT EXISTS fails (ts INTEGER NOT NULL)"); // global failures
+    sql.exec("CREATE TABLE IF NOT EXISTS ip_fails (ip TEXT NOT NULL, ts INTEGER NOT NULL)");
+    sql.exec("CREATE INDEX IF NOT EXISTS ip_fails_ip ON ip_fails (ip)");
+    sql.exec("CREATE TABLE IF NOT EXISTS ip_locks (ip TEXT PRIMARY KEY, until INTEGER NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v INTEGER NOT NULL)");
   }
 
   private get(k: string): number {
@@ -132,12 +144,35 @@ export class OtpGuard extends DurableObject<Record<string, never>> {
     this.ctx.storage.sql.exec("INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", k, v);
   }
 
-  /** matchedStep: time-step the presented code matched, or null if it matched none. */
-  async attempt(matchedStep: number | null): Promise<OtpVerdict> {
+  private prune(now: number) {
+    const sql = this.ctx.storage.sql;
+    sql.exec("DELETE FROM fails WHERE ts < ?", now - FAIL_WINDOW_MS);
+    sql.exec("DELETE FROM ip_fails WHERE ts < ?", now - FAIL_WINDOW_MS);
+    sql.exec("DELETE FROM ip_locks WHERE until <= ?", now);
+    // hard cap on tracked IPs: evict the least recently failing ones
+    const n = sql.exec("SELECT COUNT(DISTINCT ip) AS n FROM ip_fails").one().n as number;
+    if (n > MAX_TRACKED_IPS) {
+      sql.exec(
+        "DELETE FROM ip_fails WHERE ip IN (SELECT ip FROM ip_fails GROUP BY ip ORDER BY MAX(ts) ASC LIMIT ?)",
+        n - MAX_TRACKED_IPS,
+      );
+    }
+    const l = sql.exec("SELECT COUNT(*) AS n FROM ip_locks").one().n as number;
+    if (l > MAX_TRACKED_IPS) {
+      sql.exec("DELETE FROM ip_locks WHERE ip IN (SELECT ip FROM ip_locks ORDER BY until ASC LIMIT ?)", l - MAX_TRACKED_IPS);
+    }
+  }
+
+  /** matchedStep: time-step the presented code matched, or null if it matched none. ip: CF-Connecting-IP or "local". */
+  async attempt(matchedStep: number | null, ip: string): Promise<OtpVerdict> {
     const sql = this.ctx.storage.sql;
     const now = Date.now();
-    const lockedUntil = this.get("locked_until");
-    if (lockedUntil > now) return { status: "locked", retryAfter: Math.ceil((lockedUntil - now) / 1000) };
+    this.prune(now);
+
+    const globalUntil = this.get("locked_until");
+    if (globalUntil > now) return { status: "locked", retryAfter: Math.ceil((globalUntil - now) / 1000) };
+    const ipLock = sql.exec("SELECT until FROM ip_locks WHERE ip = ?", ip).toArray();
+    if (ipLock.length) return { status: "locked", retryAfter: Math.ceil(((ipLock[0].until as number) - now) / 1000) };
 
     if (matchedStep !== null && matchedStep > this.get("last_step")) {
       this.set("last_step", matchedStep);
@@ -145,10 +180,15 @@ export class OtpGuard extends DurableObject<Record<string, never>> {
     }
 
     // wrong code, or a replayed/older step: both count as a failure
-    sql.exec("DELETE FROM fails WHERE ts < ?", now - FAIL_WINDOW_MS);
+    sql.exec("INSERT INTO ip_fails (ip, ts) VALUES (?, ?)", ip, now);
     sql.exec("INSERT INTO fails (ts) VALUES (?)", now);
+    const ipN = sql.exec("SELECT COUNT(*) AS n FROM ip_fails WHERE ip = ?", ip).one().n as number;
+    if (ipN >= MAX_FAILS_PER_IP) {
+      sql.exec("INSERT OR REPLACE INTO ip_locks (ip, until) VALUES (?, ?)", ip, now + FAIL_WINDOW_MS);
+      sql.exec("DELETE FROM ip_fails WHERE ip = ?", ip);
+    }
     const n = sql.exec("SELECT COUNT(*) AS n FROM fails").one().n as number;
-    if (n >= MAX_FAILS) {
+    if (n >= MAX_FAILS_GLOBAL) {
       this.set("locked_until", now + FAIL_WINDOW_MS);
       sql.exec("DELETE FROM fails");
     }
@@ -174,7 +214,8 @@ app.use("*", async (c, next) => {
       if (!code) return c.text("code required\n", 401, noStore);
       const step = await totpMatch(code.trim(), c.env.TOTP_SECRET);
       if (!c.env.TOTP_SECRET) return c.text("invalid code\n", 401, noStore);
-      const v = await c.env.OTP_GUARD.get(c.env.OTP_GUARD.idFromName("global")).attempt(step);
+      const ip = c.req.header("CF-Connecting-IP") ?? "local";
+      const v = await c.env.OTP_GUARD.get(c.env.OTP_GUARD.idFromName("global")).attempt(step, ip);
       if (v.status === "locked") return c.text("locked\n", 429, { "Retry-After": String(v.retryAfter ?? 3600), ...noStore });
       if (v.status !== "ok") return c.text("invalid code\n", 401, noStore);
     }

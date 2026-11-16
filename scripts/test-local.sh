@@ -40,13 +40,16 @@ C="$(otp)"
 check "valid code" 200 "$(code -H "X-Boot-OTP: $C" "$URL/secrets.age")"
 check "replayed code" 401 "$(code -H "X-Boot-OTP: $C" "$URL/secrets.age")"
 
-for i in $(seq 10); do code -H "X-Boot-OTP: 00000$((i % 10))" "$URL/secrets.age" >/dev/null; done
-check "locked after 10 bad codes" 429 "$(code -H 'X-Boot-OTP: 000000' "$URL/secrets.age")"
-ra="$(curl -s -D - -o /dev/null -H 'X-Boot-OTP: 000000' "$URL/secrets.age" | tr -d '\r' | grep -i '^retry-after:' | awk '{print $2}')"
+A=(-H "CF-Connecting-IP: 203.0.113.10")
+B=(-H "CF-Connecting-IP: 203.0.113.20")
+for i in $(seq 5); do code "${A[@]}" -H "X-Boot-OTP: 00000$((i % 10))" "$URL/secrets.age" >/dev/null; done
+check "IP-A locked after 5 bad codes" 429 "$(code "${A[@]}" -H 'X-Boot-OTP: 000000' "$URL/secrets.age")"
+ra="$(curl -s -D - -o /dev/null "${A[@]}" -H 'X-Boot-OTP: 000000' "$URL/secrets.age" | tr -d '\r' | grep -i '^retry-after:' | awk '{print $2}')"
 check "Retry-After present" yes "$([ -n "$ra" ] && echo yes || echo no)"
-check "valid code while locked" 429 "$(code -H "X-Boot-OTP: $(otp)" "$URL/secrets.age")"
-check "bearer GET while locked" 200 "$(code -H "Authorization: Bearer $TEST_TOKEN" "$URL/secrets.age")"
-check "GET /bootstrap.sh while locked" 200 "$(code "$URL/bootstrap.sh")"
+check "IP-A valid code while IP-locked" 429 "$(code "${A[@]}" -H "X-Boot-OTP: $(TOTP_STEP_OFFSET=1 otp)" "$URL/secrets.age")"
+check "IP-B valid code still succeeds" 200 "$(code "${B[@]}" -H "X-Boot-OTP: $(TOTP_STEP_OFFSET=1 otp)" "$URL/secrets.age")"
+check "bearer GET while IP-A locked" 200 "$(code "${A[@]}" -H "Authorization: Bearer $TEST_TOKEN" "$URL/secrets.age")"
+check "GET /bootstrap.sh while IP-A locked" 200 "$(code "${A[@]}" "$URL/bootstrap.sh")"
 
 [ "$fail" = 0 ] && echo "ALL PASS" || echo "SOME FAILED"
 exit "$fail"

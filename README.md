@@ -19,12 +19,23 @@ steps -1/0/+1) in the `X-Boot-OTP` header. The seed is the base32 worker secret 
 |---|---|
 | 401 `code required` | no bearer and no `X-Boot-OTP` header |
 | 401 `invalid code` | wrong code, or a time-step that was already used (replay) |
-| 429 `locked` + `Retry-After` | 10 failed codes within an hour: code path locked for an hour |
+| 429 `locked` + `Retry-After` | 5 failed codes from one client IP within an hour (that IP locked for the hour), or 200 failed codes across all IPs (code path locked for everyone) |
 | 200 | the bundle |
 
-State (last accepted step, failure count, lock) lives in one global SQLite Durable Object, `OtpGuard`
-(binding `OTP_GUARD`). The lock only affects the code path; the bearer always works, so recovery from a lockout or a
-lost phone is: use the bearer from a trusted machine (or reset the seed with `wrangler secret put TOTP_SECRET`).
+State (last accepted step, failure counters, locks) lives in one global SQLite Durable Object, `OtpGuard`
+(binding `OTP_GUARD`).
+
+Lockout:
+- Per client (`CF-Connecting-IP`, `local` if absent): 5 failed codes per rolling hour lock that IP for the rest of the hour.
+  A valid code from another IP still works, so one attacker cannot block legitimate installs (a single global
+  counter would be an unauthenticated DoS).
+- Global backstop: 200 failed codes per rolling hour across all IPs lock the code path for everyone until the hour is
+  over. 200 guesses/hour against ~1e6 codes with 3 valid per window is negligible odds for an attacker, and it only
+  trips under a distributed attack.
+- Per-IP rows older than an hour are pruned and at most 5000 IPs are tracked (oldest evicted).
+- A replayed or already-used time-step counts as a failure. `HEAD /secrets.age` consumes a code like GET does.
+- The lock only affects the code path; the bearer always works, so recovery from a lockout or a lost phone is: use the
+  bearer from a trusted machine (or reset the seed with `wrangler secret put TOTP_SECRET`).
 Codes and seeds are never logged. The age passphrase is still required after download.
 
 ## Use

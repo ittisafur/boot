@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Prints the current 6-digit TOTP code (RFC 6238, SHA-1, 30 s) for a base32 seed.
+// TOTP_STEP_OFFSET=1 prints the next step's code (tests only).
 // usage: node scripts/totp.mjs [BASE32_SEED]   (falls back to $TOTP_SECRET)
 import { createHmac } from "node:crypto";
 
@@ -19,7 +20,7 @@ for (const ch of seed.replace(/[\s=-]/g, "").toUpperCase()) {
   if (bits >= 8) { bytes.push((value >>> (bits - 8)) & 0xff); bits -= 8; }
 }
 const counter = Buffer.alloc(8);
-counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 1000 / 30)));
+counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 1000 / 30) + Number(process.env.TOTP_STEP_OFFSET ?? 0)));
 const h = createHmac("sha1", Buffer.from(bytes)).update(counter).digest();
 const o = h[19] & 0x0f;
 const n = h.readUInt32BE(o) & 0x7fffffff;
