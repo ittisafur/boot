@@ -6,7 +6,7 @@
   "exports": { ".": "./src/index.ts" },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types test/clientkey.test.mjs"
+    "test": "node --experimental-strip-types test/clientkey.test.mjs && node --experimental-strip-types test/pbkdf2.test.mjs"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20250910.0",

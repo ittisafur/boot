@@ -82,3 +82,4 @@ export function ctEqualStr(a: string, b: string): boolean {
 }
 
 export { clientKey } from "./clientkey";
+export { pbkdf2Hash, pbkdf2Verify, PBKDF2_MAX_ITERATIONS } from "./pbkdf2";

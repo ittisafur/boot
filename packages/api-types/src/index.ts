@@ -36,5 +36,10 @@ export type SyncStatusAck = { ok: true; receivedAt: string };
 /** GET /sync/hosts (bearer) -> 200 */
 export type SyncHostsResponse = { hosts: StoredSyncReport[] };
 
+/** POST /web-login (bearer; the web Worker forwards the end-user IP in X-Web-Client-IP) */
+export type WebLoginRequest = { password: string; code: string };
+/** 200 {ok:true} | 401 {ok:false} | 429 {ok:false} with Retry-After. Never says which factor failed. */
+export type WebLoginResponse = { ok: boolean };
+
 /** GET /otp-status (bearer), already served by the worker */
 export type OtpStatus = Record<string, unknown>;

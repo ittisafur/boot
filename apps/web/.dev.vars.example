@@ -1,0 +1,3 @@
+# Copy to .dev.vars. With BOOT_TOKEN unset the UI shows clearly-labelled mock data.
+# BOOT_TOKEN=
+# BOOT_API_URL=https://boot.levantarlabs.com

@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { DurableObject } from "cloudflare:workers";
-import { clientKey, base32Decode, TOTP_STEP_S, TOTP_WINDOW_STEPS, TOTP_MIN_SEED_BYTES, totpMatch, normalizePhrase, parsePhrase, phraseHash, ctEqualStr } from "@boot/otp";
+import { SYNC_TAGS, type SyncReport, type SyncSetStatus, type StoredSyncReport, type SyncStatusAck, type SyncHostsResponse, WebLoginResponse } from "@boot/api-types";
+import { clientKey, base32Decode, TOTP_STEP_S, TOTP_WINDOW_STEPS, TOTP_MIN_SEED_BYTES, totpMatch, normalizePhrase, parsePhrase, phraseHash, ctEqualStr, pbkdf2Verify } from "@boot/otp";
 
 export { clientKey };
 
@@ -8,6 +9,7 @@ type Env = {
   Bindings: {
     BUCKET: R2Bucket;
     BOOT_TOKEN: string; // wrangler secret; bearer for every write and for /state
+    WEB_PASSWORD_HASH?: string; // wrangler secret; pbkdf2-sha256$<iters>$<saltB64>$<hashB64>. Unset/malformed => /web-login always 401
     TOTP_SECRET?: string; // wrangler secret; base32 TOTP seed. Unset/short => OTP path always rejects
     OTP_GUARD: DurableObjectNamespace<OtpGuard>; // single global instance: replay + per-IP/global lockout state
   };
@@ -164,7 +166,7 @@ export class OtpGuard extends DurableObject<Record<string, never>> {
   }
 
   /** Checks every unused row (no early exit); burns the match atomically. Fails closed with no rows. */
-  private async phraseOk(phrase: string, now: number): Promise<boolean> {
+  private async phraseOk(phrase: string, now: number, burn = true): Promise<boolean> {
     const sql = this.ctx.storage.sql;
     const rows = sql
       .exec("SELECT rowid AS id, salt, hash FROM backup_codes WHERE used_at IS NULL LIMIT ?", MAX_BACKUP_CODES)
@@ -175,6 +177,7 @@ export class OtpGuard extends DurableObject<Record<string, never>> {
       if (ctEqualStr(h, r.hash as string)) hit = r.id as number;
     }
     if (hit === null) return false;
+    if (!burn) return true; // another factor already failed: do not spend the phrase
     // atomic burn: only one concurrent request can flip used_at from NULL
     return sql.exec("UPDATE backup_codes SET used_at = ? WHERE rowid = ? AND used_at IS NULL", now, hit).rowsWritten === 1;
   }
@@ -197,14 +200,14 @@ export class OtpGuard extends DurableObject<Record<string, never>> {
   }
 
   /** cred: TOTP step the code matched (or null), or a normalised backup phrase. ip: raw CF-Connecting-IP (normalised via clientKey). */
-  async attempt(cred: OtpCredential, rawIp: string): Promise<OtpVerdict> {
+  async attempt(cred: OtpCredential, rawIp: string, otherFactorOk = true): Promise<OtpVerdict> {
     // Hashing awaits a non-storage promise, which does NOT hold the input gate, so
     // parallel guesses could all pass the lock check before any failure is recorded.
     // blockConcurrencyWhile makes lock check + verification + accounting one critical section.
-    return this.ctx.blockConcurrencyWhile(() => this.attemptLocked(cred, rawIp));
+    return this.ctx.blockConcurrencyWhile(() => this.attemptLocked(cred, rawIp, otherFactorOk));
   }
 
-  private async attemptLocked(cred: OtpCredential, rawIp: string): Promise<OtpVerdict> {
+  private async attemptLocked(cred: OtpCredential, rawIp: string, otherFactorOk: boolean): Promise<OtpVerdict> {
     const sql = this.ctx.storage.sql;
     const now = Date.now();
     const ip = clientKey(rawIp);
@@ -216,11 +219,11 @@ export class OtpGuard extends DurableObject<Record<string, never>> {
     if (ipLock.length) return { status: "locked", retryAfter: Math.ceil(((ipLock[0].until as number) - now) / 1000) };
 
     if (cred.kind === "totp") {
-      if (cred.step !== null && cred.step > this.get("last_step")) {
+      if (cred.step !== null && cred.step > this.get("last_step") && otherFactorOk) {
         this.set("last_step", cred.step);
         return { status: "ok" };
       }
-    } else if (await this.phraseOk(cred.phrase, now)) {
+    } else if ((await this.phraseOk(cred.phrase, now, otherFactorOk)) && otherFactorOk) {
       return { status: "ok" };
     }
 
@@ -388,6 +391,131 @@ app.put("/state/:machine/:key", async (c) => {
   }
   await c.env.BUCKET.put(k, text, { httpMetadata: { contentType: "application/json" } });
   return c.json({ ok: true, key: k }, 201, noStore);
+});
+
+// ---- web login: password + OTP, both always checked and counted -------------
+// Bearer-only (default-deny middleware). The caller is the web Worker, so the
+// end-user IP comes from X-Web-Client-IP, trusted only because of the bearer.
+
+const MAX_LOGIN_BODY = 4 * 1024;
+const MAX_PASSWORD_LEN = 1024;
+
+app.post("/web-login", async (c) => {
+  const fail = (status: 401 | 429, extra: Record<string, string> = {}) => {
+    const body: WebLoginResponse = { ok: false };
+    return c.json(body, status, { ...extra, ...noStore });
+  };
+  const buf = await c.req.arrayBuffer();
+  if (buf.byteLength > MAX_LOGIN_BODY) return c.text("too large\n", 413, noStore);
+  let password = "";
+  let code = "";
+  try {
+    const j = JSON.parse(new TextDecoder().decode(buf));
+    if (typeof j?.password !== "string" || typeof j?.code !== "string") throw new Error("shape");
+    password = j.password;
+    code = j.code;
+  } catch {
+    return c.text("bad request\n", 400, noStore);
+  }
+  const pwOk = password.length <= MAX_PASSWORD_LEN && (await pbkdf2Verify(password, c.env.WEB_PASSWORD_HASH));
+  // Malformed codes still go through attempt() (as a never-matching TOTP) so they count as a failure.
+  let cred: OtpCredential = { kind: "totp", step: null };
+  if (code.length <= MAX_OTP_HEADER) {
+    if (/^\d{6}$/.test(code.trim())) cred = { kind: "totp", step: await totpMatch(code.trim(), c.env.TOTP_SECRET) };
+    else {
+      const phrase = parsePhrase(code);
+      if (phrase) cred = { kind: "phrase", phrase };
+    }
+  }
+  const ip = c.req.header("X-Web-Client-IP") ?? "";
+  const v = await otpGuard(c).attempt(cred, ip, pwOk);
+  if (v.status === "locked") return fail(429, { "Retry-After": String(Math.min(v.retryAfter ?? 3600, 86_400)) });
+  if (v.status !== "ok") return fail(401);
+  const body: WebLoginResponse = { ok: true };
+  return c.json(body, 200, noStore);
+});
+
+// ---- backup sync status (bearer only via the default-deny middleware) -------
+
+const MAX_SYNC_REPORT = 64 * 1024;
+const MAX_SYNC_HOSTS = 100;
+const MAX_UNPUSHED = 200;
+
+const isTs = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 4_102_444_800;
+const isCount = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 1e15;
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** Validate untrusted JSON as a SyncReport; returns a rebuilt copy (unknown keys dropped) or null. */
+function parseSyncReport(raw: unknown): SyncReport | null {
+  if (!isObj(raw)) return null;
+  const { host, at, lastPushTs, sets, unpushedRepos, client } = raw;
+  if (typeof host !== "string" || !NAME_RE.test(host)) return null;
+  if (typeof at !== "string" || at.length === 0 || at.length > 64) return null;
+  if (lastPushTs !== null && !isTs(lastPushTs)) return null;
+  if (!isObj(sets)) return null;
+  const outSets: SyncReport["sets"] = {};
+  for (const [tag, v] of Object.entries(sets)) {
+    if (!(SYNC_TAGS as readonly string[]).includes(tag) || !isObj(v)) return null;
+    if (v.lastRunTs !== null && !isTs(v.lastRunTs)) return null;
+    if (v.lastRc !== null && !(typeof v.lastRc === "number" && Number.isInteger(v.lastRc) && v.lastRc >= -255 && v.lastRc <= 255)) return null;
+    const set: SyncSetStatus = { lastRunTs: v.lastRunTs as number | null, lastRc: v.lastRc as number | null };
+    if (v.snapshots !== undefined) {
+      if (!isCount(v.snapshots)) return null;
+      set.snapshots = v.snapshots;
+    }
+    if (v.sizeBytes !== undefined) {
+      if (!isCount(v.sizeBytes)) return null;
+      set.sizeBytes = v.sizeBytes;
+    }
+    outSets[tag as keyof SyncReport["sets"]] = set;
+  }
+  const out: SyncReport = { host, at, lastPushTs: lastPushTs as number | null, sets: outSets };
+  if (unpushedRepos !== undefined) {
+    if (!Array.isArray(unpushedRepos) || unpushedRepos.length > MAX_UNPUSHED) return null;
+    if (!unpushedRepos.every((r) => typeof r === "string" && r.length <= 512)) return null;
+    out.unpushedRepos = unpushedRepos as string[];
+  }
+  if (client !== undefined) {
+    if (typeof client !== "string" || client.length > 64) return null;
+    out.client = client;
+  }
+  return out;
+}
+
+app.post("/sync/status", async (c) => {
+  const len = Number(c.req.header("Content-Length") ?? "0");
+  if (len > MAX_SYNC_REPORT) return c.text("too large\n", 413, noStore);
+  const buf = await c.req.arrayBuffer();
+  if (buf.byteLength > MAX_SYNC_REPORT) return c.text("too large\n", 413, noStore);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(new TextDecoder().decode(buf));
+  } catch {
+    return c.text("body must be JSON\n", 400, noStore);
+  }
+  const report = parseSyncReport(raw);
+  if (!report) return c.text("bad report\n", 400, noStore);
+  const receivedAt = new Date().toISOString();
+  const stored: StoredSyncReport = { ...report, receivedAt };
+  await c.env.BUCKET.put(`sync/${report.host}.json`, JSON.stringify(stored), { httpMetadata: { contentType: "application/json" } });
+  const ack: SyncStatusAck = { ok: true, receivedAt };
+  return c.json(ack, 200, noStore);
+});
+
+app.get("/sync/hosts", async (c) => {
+  const listed = await c.env.BUCKET.list({ prefix: "sync/", limit: MAX_SYNC_HOSTS });
+  const hosts: StoredSyncReport[] = [];
+  for (const o of listed.objects.slice(0, MAX_SYNC_HOSTS)) {
+    const obj = await c.env.BUCKET.get(o.key);
+    if (!obj) continue;
+    try {
+      hosts.push(JSON.parse(await obj.text()) as StoredSyncReport);
+    } catch {
+      /* skip corrupt entry */
+    }
+  }
+  const res: SyncHostsResponse = { hosts };
+  return c.json(res, 200, noStore);
 });
 
 app.notFound((c) => c.text("not found\n", 404, noStore));

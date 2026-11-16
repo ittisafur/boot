@@ -8,7 +8,9 @@ URL="http://127.0.0.1:$PORT"
 TEST_TOKEN="test-bearer-token-0123456789abcdef0123456789"
 TEST_SEED="JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
 
-printf 'BOOT_TOKEN=%s\nTOTP_SECRET=%s\n' "$TEST_TOKEN" "$TEST_SEED" > .dev.vars
+TEST_PW="correct horse battery staple"
+TEST_PW_HASH="$(printf '%s' "$TEST_PW" | node --experimental-strip-types scripts/web-password-hash.mjs 1000 2>/dev/null)"
+printf 'BOOT_TOKEN=%s\nTOTP_SECRET=%s\nWEB_PASSWORD_HASH=%s\n' "$TEST_TOKEN" "$TEST_SEED" "$TEST_PW_HASH" > .dev.vars
 
 if [ -x node_modules/.bin/wrangler ]; then WR=(node_modules/.bin/wrangler); else WR=(npx --yes wrangler); fi
 WPID=""
@@ -215,6 +217,74 @@ EOF2
   check "5-$kind: other client valid phrase still works" 200 "$(code -H "CF-Connecting-IP: 192.0.2.77" -H "X-Boot-OTP: $PH3" "$URL/secrets.age")"
   stop_server
 done
+
+echo "== scenario 6: sync status (fresh state) =="
+start_server
+seed_server
+AUTH=(-H "Authorization: Bearer $TEST_TOKEN")
+JSONH=(-H 'Content-Type: application/json')
+REPORT='{"host":"laptop-1","at":"2026-11-17T10:00:00Z","lastPushTs":1763373600,"sets":{"learnings":{"lastRunTs":1763373000,"lastRc":0,"snapshots":3,"sizeBytes":12345}},"unpushedRepos":["~/dotfiles"],"client":"bak-test"}'
+check "sync POST without bearer" 401 "$(code -X POST "${JSONH[@]}" --data "$REPORT" "$URL/sync/status")"
+check "sync GET hosts without bearer" 401 "$(code "$URL/sync/hosts")"
+check "sync GET hosts with OTP is not public" 401 "$(code -H "X-Boot-OTP: $(otp)" "$URL/sync/hosts")"
+check "sync POST bad host" 400 "$(code -X POST "${AUTH[@]}" "${JSONH[@]}" --data '{"host":"../evil","at":"x","lastPushTs":null,"sets":{}}' "$URL/sync/status")"
+check "sync POST bad tag" 400 "$(code -X POST "${AUTH[@]}" "${JSONH[@]}" --data '{"host":"h","at":"x","lastPushTs":null,"sets":{"nope":{"lastRunTs":null,"lastRc":0}}}' "$URL/sync/status")"
+check "sync POST insane number" 400 "$(code -X POST "${AUTH[@]}" "${JSONH[@]}" --data '{"host":"h","at":"x","lastPushTs":-5,"sets":{}}' "$URL/sync/status")"
+check "sync POST not JSON" 400 "$(code -X POST "${AUTH[@]}" --data 'nope' "$URL/sync/status")"
+check "sync hosts empty before post" '{"hosts":[]}' "$(curl -s "${AUTH[@]}" "$URL/sync/hosts")"
+check "sync POST valid" 200 "$(code -X POST "${AUTH[@]}" "${JSONH[@]}" --data "$REPORT" "$URL/sync/status")"
+check "sync POST ack ok" true "$(curl -s -X POST "${AUTH[@]}" "${JSONH[@]}" --data "$REPORT" "$URL/sync/status" | node -e 'const j=JSON.parse(require("fs").readFileSync(0,"utf8"));process.stdout.write(String(j.ok&&typeof j.receivedAt==="string"))')"
+check "sync GET hosts" 200 "$(code "${AUTH[@]}" "$URL/sync/hosts")"
+check "sync GET hosts shows posted host" "laptop-1 bak-test yes" "$(curl -s "${AUTH[@]}" "$URL/sync/hosts" | node -e 'const j=JSON.parse(require("fs").readFileSync(0,"utf8"));const h=j.hosts[0];process.stdout.write(h.host+" "+h.client+" "+(h.receivedAt?"yes":"no"))')"
+check "sync oversize body" 413 "$(node -e 'process.stdout.write(JSON.stringify({host:"big",at:"x",lastPushTs:null,sets:{},client:"x".repeat(70000)}))' | code -X POST "${AUTH[@]}" "${JSONH[@]}" --data-binary @- "$URL/sync/status")"
+check "sync oversize host not stored" 1 "$(curl -s "${AUTH[@]}" "$URL/sync/hosts" | node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(0,"utf8")).hosts.length))')"
+stop_server
+
+echo "== scenario 7: /web-login (fresh state) =="
+start_server
+seed_server
+AUTH=(-H "Authorization: Bearer $TEST_TOKEN")
+JSONH=(-H 'Content-Type: application/json')
+wl() { # ip password code -> prints "<status>"
+  curl -s -o /dev/null -w '%{http_code}' -X POST "${AUTH[@]}" "${JSONH[@]}" -H "X-Web-Client-IP: $1" \
+    --data "$(node -e 'process.stdout.write(JSON.stringify({password:process.argv[1],code:process.argv[2]}))' "$2" "$3")" "$URL/web-login"
+}
+PH1="alpha-bravo-charlie-delta-echo-foxtrot"
+PH2="golf-hotel-india-juliet-kilo-lima"
+check "7: PUT backup codes" 200 "$(code -X PUT "${AUTH[@]}" "${JSONH[@]}" --data "$(node scripts/backup-hash.mjs json "$PH1" "$PH2")" "$URL/otp-backup-codes")"
+check "web-login without bearer" 401 "$(code -X POST "${JSONH[@]}" --data '{"password":"x","code":"000000"}' "$URL/web-login")"
+check "web-login GET not allowed" 404 "$(code "${AUTH[@]}" "$URL/web-login")"
+check "web-login malformed body" 400 "$(code -X POST "${AUTH[@]}" --data 'nope' "$URL/web-login")"
+check "web-login wrong shape" 400 "$(code -X POST "${AUTH[@]}" "${JSONH[@]}" --data '{"password":1,"code":2}' "$URL/web-login")"
+check "web-login wrong code, right password" 401 "$(wl 203.0.113.1 "$TEST_PW" 000000)"
+body="$(curl -s -X POST "${AUTH[@]}" "${JSONH[@]}" -H 'X-Web-Client-IP: 203.0.113.1' --data "{\"password\":\"$TEST_PW\",\"code\":\"000001\"}" "$URL/web-login")"; check "web-login 401 body" '{"ok":false}' "$body"
+check "web-login right code, wrong password" 401 "$(wl 203.0.113.2 "nope" "$(TOTP_STEP_OFFSET=-1 otp)")"
+check "web-login wrong password did not burn the TOTP step" 200 "$(wl 203.0.113.2 "$TEST_PW" "$(TOTP_STEP_OFFSET=-1 otp)")"
+body="$(curl -s -X POST "${AUTH[@]}" "${JSONH[@]}" -H 'X-Web-Client-IP: 203.0.113.2' --data "{\"password\":\"$TEST_PW\",\"code\":\"$(otp)\"}" "$URL/web-login")"; check "web-login 200 body" '{"ok":true}' "$body"
+check "web-login TOTP replay" 401 "$(wl 203.0.113.2 "$TEST_PW" "$(otp)")"
+check "web-login wrong password keeps phrase usable" 401 "$(wl 203.0.113.3 "nope" "$PH1")"
+check "web-login phrase + password" 200 "$(wl 203.0.113.3 "$TEST_PW" "$PH1")"
+check "web-login phrase single use" 401 "$(wl 203.0.113.3 "$TEST_PW" "$PH1")"
+# wrong password with a valid code counts toward the per-client lock (5 failures); other clients are unaffected
+for i in 1 2 3 4 5; do wl 203.0.113.9 "bad$i" "00000$i" >/dev/null; done
+check "web-login client locked after 5 failures" 429 "$(wl 203.0.113.9 "$TEST_PW" "$PH2")"
+ra="$(curl -s -D - -o /dev/null -X POST "${AUTH[@]}" "${JSONH[@]}" -H 'X-Web-Client-IP: 203.0.113.9' --data '{"password":"x","code":"000000"}' "$URL/web-login" | tr -d '\r' | grep -i '^retry-after:' | awk '{print $2}')"
+check "web-login Retry-After present" yes "$([ -n "$ra" ] && echo yes || echo no)"
+check "web-login other client unaffected" 200 "$(wl 203.0.113.10 "$TEST_PW" "$PH2")"
+check "web-login does not trust CF-Connecting-IP" 429 "$(curl -s -o /dev/null -w '%{http_code}' -X POST "${AUTH[@]}" "${JSONH[@]}" -H 'X-Web-Client-IP: 203.0.113.9' -H 'CF-Connecting-IP: 192.0.2.200' --data "{\"password\":\"$TEST_PW\",\"code\":\"$(otp)\"}" "$URL/web-login")"
+stop_server
+
+echo "== scenario 7b: unset/malformed WEB_PASSWORD_HASH fails closed =="
+printf 'BOOT_TOKEN=%s\nTOTP_SECRET=%s\nWEB_PASSWORD_HASH=%s\n' "$TEST_TOKEN" "$TEST_SEED" "pbkdf2-sha256\$999999999\$AAAA\$BBBB" > .dev.vars
+start_server
+seed_server
+check "malformed hash rejects a valid code" 401 "$(wl 203.0.113.1 "$TEST_PW" "$(otp)")"
+stop_server
+printf 'BOOT_TOKEN=%s\nTOTP_SECRET=%s\n' "$TEST_TOKEN" "$TEST_SEED" > .dev.vars
+start_server
+seed_server
+check "unset hash rejects a valid code" 401 "$(wl 203.0.113.1 "$TEST_PW" "$(otp)")"
+stop_server
 
 echo "NOTE: the 100-failures/24h cap is not exercised locally (needs 100 failures spread over >1 h of lock cycles)."
 [ "$fail" = 0 ] && echo "ALL PASS" || echo "SOME FAILED"

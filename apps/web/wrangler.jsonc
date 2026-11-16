@@ -1,0 +1,19 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "boot-web",
+  "main": ".open-next/worker.js",
+  "compatibility_date": "2025-09-01",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
+  "observability": { "enabled": true },
+  // Not routed yet. When ready, uncomment (and put the app behind Cloudflare Access first):
+  // "routes": [{ "pattern": "app.boot.levantarlabs.com", "custom_domain": true }],
+  "vars": {
+    "BOOT_API_URL": "https://boot.levantarlabs.com"
+    // "ACCESS_TEAM_DOMAIN": "<team>.cloudflareaccess.com",
+    // "ACCESS_AUD": "<application audience tag>"
+  }
+  // Secret (never in this file):  wrangler secret put BOOT_TOKEN
+}
