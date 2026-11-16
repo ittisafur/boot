@@ -15,5 +15,5 @@
     // "ACCESS_TEAM_DOMAIN": "<team>.cloudflareaccess.com",
     // "ACCESS_AUD": "<application audience tag>"
   }
-  // Secret (never in this file):  wrangler secret put BOOT_TOKEN
+  // Secret (never in this file):  wrangler secret put WEB_TOKEN
 }

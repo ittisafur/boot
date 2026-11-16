@@ -286,6 +286,20 @@ seed_server
 check "unset hash rejects a valid code" 401 "$(wl 203.0.113.1 "$TEST_PW" "$(otp)")"
 stop_server
 
+echo "== scenario 8: WEB_TOKEN is scoped to the web routes =="
+WT="web-scoped-token-0123456789abcdef0123456789"
+printf 'BOOT_TOKEN=%s\nTOTP_SECRET=%s\nWEB_TOKEN=%s\n' "$TEST_TOKEN" "$TEST_SEED" "$WT" > .dev.vars
+start_server
+check "web token: GET /sync/hosts" 200 "$(code -H "Authorization: Bearer $WT" "$URL/sync/hosts")"
+check "web token: GET /otp-status" 200 "$(code -H "Authorization: Bearer $WT" "$URL/otp-status")"
+check "web token: PUT secrets.age denied" 401 "$(code -X PUT -H "Authorization: Bearer $WT" --data-binary x "$URL/secrets.age")"
+check "web token: PUT bootstrap.sh denied" 401 "$(code -X PUT -H "Authorization: Bearer $WT" --data-binary x "$URL/bootstrap.sh")"
+check "web token: PUT backup codes denied" 401 "$(code -X PUT -H "Authorization: Bearer $WT" --data-binary '{}' "$URL/otp-backup-codes")"
+check "web token: POST sync/status denied" 401 "$(code -X POST -H "Authorization: Bearer $WT" --data-binary '{}' "$URL/sync/status")"
+check "web token: GET /state denied" 401 "$(code -H "Authorization: Bearer $WT" "$URL/state/m/k")"
+check "full token still works" 200 "$(code -H "Authorization: Bearer $TEST_TOKEN" "$URL/sync/hosts")"
+stop_server
+
 echo "NOTE: the 100-failures/24h cap is not exercised locally (needs 100 failures spread over >1 h of lock cycles)."
 [ "$fail" = 0 ] && echo "ALL PASS" || echo "SOME FAILED"
 exit "$fail"

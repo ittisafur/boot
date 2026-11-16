@@ -8,7 +8,7 @@ export default async function OtpPage() {
   return (
     <>
       <h1>OTP</h1>
-      {res.ok && res.mock && <p className="banner">Mock data. BOOT_TOKEN is not set, so these numbers are made up.</p>}
+      {res.ok && res.mock && <p className="banner">Mock data. WEB_TOKEN is not set, so these numbers are made up.</p>}
       {!res.ok && <p className="banner bad" role="alert">Could not load OTP status: {res.error}</p>}
       {res.ok && (() => {
         const s = res.data;

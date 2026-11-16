@@ -10,6 +10,7 @@ type Env = {
     BUCKET: R2Bucket;
     BOOT_TOKEN: string; // wrangler secret; bearer for every write and for /state
     WEB_PASSWORD_HASH?: string; // wrangler secret; pbkdf2-sha256$<iters>$<saltB64>$<hashB64>. Unset/malformed => /web-login always 401
+    WEB_TOKEN?: string; // wrangler secret; scoped bearer for the web UI Worker (WEB_ROUTES only)
     TOTP_SECRET?: string; // wrangler secret; base32 TOTP seed. Unset/short => OTP path always rejects
     OTP_GUARD: DurableObjectNamespace<OtpGuard>; // single global instance: replay + per-IP/global lockout state
   };
@@ -255,6 +256,7 @@ export class OtpGuard extends DurableObject<Record<string, never>> {
 // (every write, /state/*, unknown paths, any other method) needs the bearer.
 // Hono serves HEAD through the GET handlers, so HEAD must follow the same rule.
 const PUBLIC_PATHS = new Set(["/", "/bootstrap.sh"]);
+const WEB_ROUTES = new Set(["GET /sync/hosts", "GET /otp-status", "POST /otp-unlock", "POST /web-login"]);
 
 app.use("*", async (c, next) => {
   const isRead = c.req.method === "GET" || c.req.method === "HEAD";
@@ -283,8 +285,12 @@ app.use("*", async (c, next) => {
   } else if (isPublic) {
     const ip = c.req.header("CF-Connecting-IP") ?? "local";
     if (rateLimited(ip)) return c.text("rate limited\n", 429, { "Retry-After": "60", ...noStore });
-  } else if (!(await tokenOk(c.req.header("Authorization"), c.env.BOOT_TOKEN))) {
-    return c.text("unauthorized\n", 401, { "WWW-Authenticate": "Bearer", ...noStore });
+  } else {
+    const auth = c.req.header("Authorization");
+    const full = await tokenOk(auth, c.env.BOOT_TOKEN);
+    // The web UI Worker holds WEB_TOKEN, a scoped credential: only these routes, never secrets/state/backup-codes/publish.
+    const web = !full && WEB_ROUTES.has(`${c.req.method} ${c.req.path}`) && (await tokenOk(auth, c.env.WEB_TOKEN));
+    if (!full && !web) return c.text("unauthorized\n", 401, { "WWW-Authenticate": "Bearer", ...noStore });
   }
   await next();
 });

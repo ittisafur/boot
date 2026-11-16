@@ -12,7 +12,7 @@ export default async function Dashboard() {
   return (
     <>
       <h1>Hosts</h1>
-      {res.ok && res.mock && <p className="banner">Mock data. BOOT_TOKEN is not set, so these hosts are made up.</p>}
+      {res.ok && res.mock && <p className="banner">Mock data. WEB_TOKEN is not set, so these hosts are made up.</p>}
       {!res.ok && <p className="banner bad" role="alert">Could not load hosts: {res.error}</p>}
       {res.ok && res.data.length === 0 && <p className="muted">No host has reported yet. Run the sync client on a machine to see it here.</p>}
       <div className="grid">

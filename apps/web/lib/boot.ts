@@ -23,7 +23,7 @@ export type OtpStatusView = {
 export type Result<T> = { ok: true; data: T; mock: boolean } | { ok: false; error: string };
 
 function config() {
-  return { base: (envVar("BOOT_API_URL") ?? DEFAULT_URL).replace(/\/+$/, ""), token: envVar("BOOT_TOKEN") };
+  return { base: (envVar("BOOT_API_URL") ?? DEFAULT_URL).replace(/\/+$/, ""), token: envVar("WEB_TOKEN") };
 }
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
