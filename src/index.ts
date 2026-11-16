@@ -53,22 +53,20 @@ const noStore = { "Cache-Control": "no-store" };
 
 // ---- auth + limits middleware ---------------------------------------------
 
-// Public reads are rate limited.
+// Default-deny: only these exact GET/HEAD paths are public. Everything else
+// (every write, /state/*, unknown paths, any other method) needs the bearer.
+// Hono serves HEAD through the GET handlers, so HEAD must follow the same rule.
+const PUBLIC_PATHS = new Set(["/", "/bootstrap.sh", "/secrets.age"]);
+
 app.use("*", async (c, next) => {
-  if (c.req.method === "GET" && (c.req.path === "/" || c.req.path === "/secrets.age" || c.req.path === "/bootstrap.sh")) {
+  const isRead = c.req.method === "GET" || c.req.method === "HEAD";
+  const isPublic = isRead && PUBLIC_PATHS.has(c.req.path);
+
+  if (isPublic) {
     const ip = c.req.header("CF-Connecting-IP") ?? "local";
     if (rateLimited(ip)) return c.text("rate limited\n", 429, { "Retry-After": "60", ...noStore });
-  }
-  await next();
-});
-
-// Every write, and everything under /state, needs the bearer.
-app.use("*", async (c, next) => {
-  const guarded = c.req.method !== "GET" || c.req.path.startsWith("/state/");
-  if (guarded && c.req.method !== "HEAD" && c.req.method !== "OPTIONS") {
-    if (!(await tokenOk(c.req.header("Authorization"), c.env.BOOT_TOKEN))) {
-      return c.text("unauthorized\n", 401, { "WWW-Authenticate": "Bearer", ...noStore });
-    }
+  } else if (!(await tokenOk(c.req.header("Authorization"), c.env.BOOT_TOKEN))) {
+    return c.text("unauthorized\n", 401, { "WWW-Authenticate": "Bearer", ...noStore });
   }
   await next();
 });
