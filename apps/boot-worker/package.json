@@ -1,0 +1,21 @@
+{
+  "name": "boot-worker",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --local",
+    "typecheck": "tsc --noEmit",
+    "test": "bash scripts/test-local.sh",
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "@boot/otp": "workspace:*",
+    "hono": "^4.6.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250910.0",
+    "typescript": "^5.6.0",
+    "wrangler": "^4.0.0"
+  }
+}

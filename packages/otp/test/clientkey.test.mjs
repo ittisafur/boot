@@ -1,4 +1,4 @@
-// Unit assertions for clientKey(). Run: node --experimental-strip-types scripts/test-clientkey.mjs
+// Unit assertions for clientKey(). Run: node --experimental-strip-types packages/otp/test/clientkey.test.mjs
 import { clientKey } from "../src/clientkey.ts";
 
 let fail = 0;

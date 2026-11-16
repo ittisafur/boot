@@ -94,9 +94,9 @@ curl -fsSL https://boot.levantarlabs.com | sh
 ## Local dev (no Cloudflare account needed)
 
 ```sh
-npm install && npm run typecheck
-scripts/test-local.sh                 # starts wrangler dev --local with test-only values and asserts the OTP behaviour
-node scripts/totp.mjs <BASE32_SEED>   # current code for a seed (or $TOTP_SECRET)
+pnpm install && pnpm typecheck && pnpm test   # monorepo: apps/boot-worker, packages/otp (apps/installer, apps/web come next)
+apps/boot-worker/scripts/test-local.sh                 # starts wrangler dev --local with test-only values and asserts the OTP behaviour
+node apps/boot-worker/scripts/totp.mjs <BASE32_SEED>   # current code for a seed (or $TOTP_SECRET)
 ```
 
 ## Deploying (manual, when you are ready)

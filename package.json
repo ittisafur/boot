@@ -1,19 +1,14 @@
 {
-  "name": "boot",
-  "version": "0.1.0",
+  "name": "boot-monorepo",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "boot.levantarlabs.com: serves the one-click bootstrap script and the age-encrypted secrets bundle from R2.",
+  "description": "boot.levantarlabs.com: one-click installer, OTP-gated secrets Worker and (soon) the sync web UI.",
+  "packageManager": "pnpm@12.18.0",
   "scripts": {
-    "dev": "wrangler dev --local",
-    "typecheck": "tsc --noEmit",
-    "deploy": "wrangler deploy"
-  },
-  "dependencies": {
-    "hono": "^4.6.0"
-  },
-  "devDependencies": {
-    "@cloudflare/workers-types": "^4.20250910.0",
-    "typescript": "^5.6.0"
+    "dev": "pnpm --filter boot-worker dev",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "deploy": "pnpm --filter boot-worker deploy"
   }
 }

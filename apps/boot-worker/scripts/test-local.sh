@@ -40,7 +40,7 @@ seed_server() {
 }
 
 echo "== clientKey unit assertions =="
-ck="$(node --experimental-strip-types scripts/test-clientkey.mjs 2>&1 | grep -v -e Warning -e 'node --trace-warnings')"
+ck="$(node --experimental-strip-types ../../packages/otp/test/clientkey.test.mjs 2>&1 | grep -v -e Warning -e 'node --trace-warnings')"
 echo "$ck" | grep -c '^PASS' | sed 's/^/clientKey PASS count: /'
 if echo "$ck" | grep -q '^FAIL'; then echo "$ck" | grep '^FAIL'; fail=1; fi
 

@@ -1,6 +1,8 @@
 {
   "name": "boot",
   "main": "src/index.ts",
+  "workers_dev": false,
+  "preview_urls": false,
   "compatibility_date": "2025-09-01",
   "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "levantar-boot" }],
   "routes": [{ "pattern": "boot.levantarlabs.com", "custom_domain": true }],
