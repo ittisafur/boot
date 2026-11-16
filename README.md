@@ -19,20 +19,24 @@ steps -1/0/+1) in the `X-Boot-OTP` header. The seed is the base32 worker secret 
 |---|---|
 | 401 `code required` | no bearer and no `X-Boot-OTP` header |
 | 401 `invalid code` | wrong code, or a time-step that was already used (replay) |
-| 429 `locked` + `Retry-After` | 5 failed codes from one client IP within an hour (that IP locked for the hour), or 200 failed codes across all IPs (code path locked for everyone) |
+| 429 `locked` + `Retry-After` | 5 failed codes from one client (IPv4 address or IPv6 /64) within an hour, or the global caps (20 failed codes/hour, 100/24 h across all clients): the client, or the whole code path, is locked until the window clears |
 | 200 | the bundle |
 
 State (last accepted step, failure counters, locks) lives in one global SQLite Durable Object, `OtpGuard`
 (binding `OTP_GUARD`).
 
 Lockout:
-- Per client (`CF-Connecting-IP`, `local` if absent): 5 failed codes per rolling hour lock that IP for the rest of the hour.
-  A valid code from another IP still works, so one attacker cannot block legitimate installs (a single global
-  counter would be an unauthenticated DoS).
-- Global backstop: 200 failed codes per rolling hour across all IPs lock the code path for everyone until the hour is
-  over. 200 guesses/hour against ~1e6 codes with 3 valid per window is negligible odds for an attacker, and it only
-  trips under a distributed attack.
-- Per-IP rows older than an hour are pruned and at most 5000 IPs are tracked (oldest evicted).
+- Per client key (`CF-Connecting-IP`, normalised): IPv4 is the full address, IPv6 is its /64 prefix (so rotating
+  addresses inside one /64 does not reset the counter), IPv4-mapped IPv6 is the IPv4, unparseable or missing is `local`.
+  5 failed codes per rolling hour lock that key for the rest of the hour. A valid code from another client still works.
+- Global backstop across all clients: 20 failed codes per rolling hour lock the code path for everyone for the rest of
+  that hour; 100 per rolling 24 h lock it until the 24 h window clears (`Retry-After` capped at 24 h).
+- Why: this bounds a brute force to ~100 guesses/day. With ~1e6 codes and 3 valid per window that is ~0.03% per day,
+  and the downloaded bundle still needs the age passphrase.
+- Trade-off: a distributed attacker (many /64s) can trip the global caps and lock new-machine installs until the
+  window clears. Trusted machines are unaffected because they use the bearer.
+- Per-client rows older than an hour and global rows older than 24 h are pruned; at most 5000 client keys are tracked
+  (oldest evicted).
 - A replayed or already-used time-step counts as a failure. `HEAD /secrets.age` consumes a code like GET does.
 - The lock only affects the code path; the bearer always works, so recovery from a lockout or a lost phone is: use the
   bearer from a trusted machine (or reset the seed with `wrangler secret put TOTP_SECRET`).

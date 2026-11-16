@@ -1,5 +1,8 @@
 import { Hono } from "hono";
 import { DurableObject } from "cloudflare:workers";
+import { clientKey } from "./clientkey";
+
+export { clientKey };
 
 type Env = {
   Bindings: {
@@ -112,15 +115,18 @@ async function totpMatch(code: string, seedB32: string | undefined, nowMs = Date
 
 // ---- OtpGuard: replay + per-client and global lockout state -----------------
 
-// Failures are tracked per client IP so one attacker cannot lock out everyone
-// (a single global counter was an unauthenticated DoS on new-machine installs).
-// The global cap is only a brute-force backstop: 200 guesses/hour against ~1e6
-// codes with 3 valid per window is a negligible chance (~6e-4 per hour at most),
-// while a distributed attacker needs 200 failures to trip it. If it trips, the
-// code path is locked for everyone until the hour is over; the bearer still works.
-const MAX_FAILS_PER_IP = 5;
-const MAX_FAILS_GLOBAL = 200;
-const FAIL_WINDOW_MS = 3_600_000;
+// Failures are tracked per client key (clientKey(): IPv6 -> /64, IPv4 -> /32) so
+// one attacker address cannot lock out everyone, and rotating inside a /64
+// cannot reset the counter. Two global caps are the brute-force backstop:
+// 20 failed codes per rolling hour and 100 per rolling 24 h across all clients,
+// i.e. at most ~100 guesses/day against ~1e6 codes with 3 valid per window
+// (~0.03%/day). Trade-off: a distributed attacker can lock the code path for
+// new-machine installs until the window clears; trusted machines use the bearer.
+const MAX_FAILS_PER_KEY = 5; // per client key per rolling hour
+const MAX_FAILS_HOUR = 20; // global, rolling hour
+const MAX_FAILS_DAY = 100; // global, rolling 24 h
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
 const MAX_TRACKED_IPS = 5000;
 
 export type OtpVerdict = { status: "ok" | "invalid" | "locked"; retryAfter?: number };
@@ -129,7 +135,7 @@ export class OtpGuard extends DurableObject<Record<string, never>> {
   constructor(ctx: DurableObjectState, env: Record<string, never>) {
     super(ctx, env);
     const sql = ctx.storage.sql;
-    sql.exec("CREATE TABLE IF NOT EXISTS fails (ts INTEGER NOT NULL)"); // global failures
+    sql.exec("CREATE TABLE IF NOT EXISTS fails (ts INTEGER NOT NULL)"); // global failures, kept 24 h
     sql.exec("CREATE TABLE IF NOT EXISTS ip_fails (ip TEXT NOT NULL, ts INTEGER NOT NULL)");
     sql.exec("CREATE INDEX IF NOT EXISTS ip_fails_ip ON ip_fails (ip)");
     sql.exec("CREATE TABLE IF NOT EXISTS ip_locks (ip TEXT PRIMARY KEY, until INTEGER NOT NULL)");
@@ -146,8 +152,8 @@ export class OtpGuard extends DurableObject<Record<string, never>> {
 
   private prune(now: number) {
     const sql = this.ctx.storage.sql;
-    sql.exec("DELETE FROM fails WHERE ts < ?", now - FAIL_WINDOW_MS);
-    sql.exec("DELETE FROM ip_fails WHERE ts < ?", now - FAIL_WINDOW_MS);
+    sql.exec("DELETE FROM fails WHERE ts < ?", now - DAY_MS);
+    sql.exec("DELETE FROM ip_fails WHERE ts < ?", now - HOUR_MS);
     sql.exec("DELETE FROM ip_locks WHERE until <= ?", now);
     // hard cap on tracked IPs: evict the least recently failing ones
     const n = sql.exec("SELECT COUNT(DISTINCT ip) AS n FROM ip_fails").one().n as number;
@@ -163,10 +169,11 @@ export class OtpGuard extends DurableObject<Record<string, never>> {
     }
   }
 
-  /** matchedStep: time-step the presented code matched, or null if it matched none. ip: CF-Connecting-IP or "local". */
-  async attempt(matchedStep: number | null, ip: string): Promise<OtpVerdict> {
+  /** matchedStep: time-step the presented code matched, or null if it matched none. ip: raw CF-Connecting-IP (normalised via clientKey). */
+  async attempt(matchedStep: number | null, rawIp: string): Promise<OtpVerdict> {
     const sql = this.ctx.storage.sql;
     const now = Date.now();
+    const ip = clientKey(rawIp);
     this.prune(now);
 
     const globalUntil = this.get("locked_until");
@@ -183,15 +190,20 @@ export class OtpGuard extends DurableObject<Record<string, never>> {
     sql.exec("INSERT INTO ip_fails (ip, ts) VALUES (?, ?)", ip, now);
     sql.exec("INSERT INTO fails (ts) VALUES (?)", now);
     const ipN = sql.exec("SELECT COUNT(*) AS n FROM ip_fails WHERE ip = ?", ip).one().n as number;
-    if (ipN >= MAX_FAILS_PER_IP) {
-      sql.exec("INSERT OR REPLACE INTO ip_locks (ip, until) VALUES (?, ?)", ip, now + FAIL_WINDOW_MS);
+    if (ipN >= MAX_FAILS_PER_KEY) {
+      sql.exec("INSERT OR REPLACE INTO ip_locks (ip, until) VALUES (?, ?)", ip, now + HOUR_MS);
       sql.exec("DELETE FROM ip_fails WHERE ip = ?", ip);
     }
-    const n = sql.exec("SELECT COUNT(*) AS n FROM fails").one().n as number;
-    if (n >= MAX_FAILS_GLOBAL) {
-      this.set("locked_until", now + FAIL_WINDOW_MS);
-      sql.exec("DELETE FROM fails");
+    // global caps; rows stay (they age out) so the daily window keeps counting
+    const hourN = sql.exec("SELECT COUNT(*) AS n FROM fails WHERE ts >= ?", now - HOUR_MS).one().n as number;
+    const dayN = sql.exec("SELECT COUNT(*) AS n FROM fails").one().n as number;
+    let until = 0;
+    if (hourN >= MAX_FAILS_HOUR) until = now + HOUR_MS;
+    if (dayN >= MAX_FAILS_DAY) {
+      const oldest = sql.exec("SELECT MIN(ts) AS t FROM fails").one().t as number;
+      until = Math.max(until, oldest + DAY_MS); // locked until the 24 h window clears
     }
+    if (until > 0) this.set("locked_until", Math.max(until, this.get("locked_until")));
     return { status: "invalid" };
   }
 }
@@ -214,9 +226,9 @@ app.use("*", async (c, next) => {
       if (!code) return c.text("code required\n", 401, noStore);
       const step = await totpMatch(code.trim(), c.env.TOTP_SECRET);
       if (!c.env.TOTP_SECRET) return c.text("invalid code\n", 401, noStore);
-      const ip = c.req.header("CF-Connecting-IP") ?? "local";
+      const ip = c.req.header("CF-Connecting-IP") ?? "";
       const v = await c.env.OTP_GUARD.get(c.env.OTP_GUARD.idFromName("global")).attempt(step, ip);
-      if (v.status === "locked") return c.text("locked\n", 429, { "Retry-After": String(v.retryAfter ?? 3600), ...noStore });
+      if (v.status === "locked") return c.text("locked\n", 429, { "Retry-After": String(Math.min(v.retryAfter ?? 3600, 86_400)), ...noStore });
       if (v.status !== "ok") return c.text("invalid code\n", 401, noStore);
     }
   } else if (isPublic) {
