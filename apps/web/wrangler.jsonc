@@ -8,8 +8,8 @@
   "preview_urls": false,
   "assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
   "observability": { "enabled": true },
-  // Not routed yet. When ready, uncomment (and put the app behind Cloudflare Access first):
-  // "routes": [{ "pattern": "app.boot.levantarlabs.com", "custom_domain": true }],
+  // Not routed yet. When ready, uncomment (login is password + TOTP, no Access needed):
+  "routes": [{ "pattern": "app.boot.levantarlabs.com", "custom_domain": true }],
   "vars": {
     "BOOT_API_URL": "https://boot.levantarlabs.com"
     // "ACCESS_TEAM_DOMAIN": "<team>.cloudflareaccess.com",
