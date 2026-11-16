@@ -169,6 +169,51 @@ export class OtpGuard extends DurableObject<Record<string, never>> {
     }
   }
 
+  /** Read-only diagnostics. Never exposes client keys, codes or the seed. */
+  async status(): Promise<{
+    lastAcceptedStep: number | null;
+    globalFailsLastHour: number;
+    globalFailsLast24h: number;
+    globalLockedUntilIso: string | null;
+    lockedClientCount: number;
+    trackedClientCount: number;
+  }> {
+    const sql = this.ctx.storage.sql;
+    const now = Date.now();
+    const n = (q: string, ...a: number[]) => sql.exec(q, ...a).one().n as number;
+    const last = this.get("last_step");
+    const until = this.get("locked_until");
+    return {
+      lastAcceptedStep: last > 0 ? last : null,
+      globalFailsLastHour: n("SELECT COUNT(*) AS n FROM fails WHERE ts >= ?", now - HOUR_MS),
+      globalFailsLast24h: n("SELECT COUNT(*) AS n FROM fails WHERE ts >= ?", now - DAY_MS),
+      globalLockedUntilIso: until > now ? new Date(until).toISOString() : null,
+      lockedClientCount: n("SELECT COUNT(*) AS n FROM ip_locks WHERE until > ?", now),
+      trackedClientCount: n(
+        "SELECT COUNT(*) AS n FROM (SELECT ip FROM ip_fails WHERE ts >= ? UNION SELECT ip FROM ip_locks WHERE until > ?)",
+        now - HOUR_MS,
+        now,
+      ),
+    };
+  }
+
+  /** Self-lockout recovery: clears failures and locks, keeps last_step (replay protection). */
+  async unlock(): Promise<{ globalFails: number; clientFails: number; clientLocks: number; globalLock: boolean }> {
+    const sql = this.ctx.storage.sql;
+    const n = (q: string) => sql.exec(q).one().n as number;
+    const cleared = {
+      globalFails: n("SELECT COUNT(*) AS n FROM fails"),
+      clientFails: n("SELECT COUNT(*) AS n FROM ip_fails"),
+      clientLocks: n("SELECT COUNT(*) AS n FROM ip_locks"),
+      globalLock: this.get("locked_until") > Date.now(),
+    };
+    sql.exec("DELETE FROM fails");
+    sql.exec("DELETE FROM ip_fails");
+    sql.exec("DELETE FROM ip_locks");
+    this.set("locked_until", 0);
+    return cleared;
+  }
+
   /** matchedStep: time-step the presented code matched, or null if it matched none. ip: raw CF-Connecting-IP (normalised via clientKey). */
   async attempt(matchedStep: number | null, rawIp: string): Promise<OtpVerdict> {
     const sql = this.ctx.storage.sql;
@@ -251,6 +296,30 @@ async function serveObject(c: any, key: string, type: string) {
 app.get("/", (c) => serveObject(c, "bootstrap.sh", "text/x-shellscript; charset=utf-8"));
 app.get("/bootstrap.sh", (c) => serveObject(c, "bootstrap.sh", "text/x-shellscript; charset=utf-8"));
 app.get("/secrets.age", (c) => serveObject(c, "secrets.age", "application/octet-stream"));
+
+// ---- OTP diagnostics (bearer only via the default-deny middleware) ---------
+
+const otpGuard = (c: any) => c.env.OTP_GUARD.get(c.env.OTP_GUARD.idFromName("global"));
+
+app.get("/otp-status", async (c) => {
+  const seed = c.env.TOTP_SECRET ? base32Decode(c.env.TOTP_SECRET) : null;
+  const nowMs = Date.now();
+  return c.json(
+    {
+      seedSet: !!c.env.TOTP_SECRET,
+      seedBytes: seed ? seed.length : null,
+      seedValid: !!seed && seed.length >= TOTP_MIN_SEED_BYTES,
+      serverTimeIso: new Date(nowMs).toISOString(),
+      serverUnixSeconds: Math.floor(nowMs / 1000),
+      currentStep: Math.floor(nowMs / 1000 / TOTP_STEP_S),
+      ...(await otpGuard(c).status()),
+    },
+    200,
+    noStore,
+  );
+});
+
+app.post("/otp-unlock", async (c) => c.json({ ok: true, cleared: await otpGuard(c).unlock() }, 200, noStore));
 
 // ---- bearer writes ---------------------------------------------------------
 

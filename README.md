@@ -40,6 +40,14 @@ Lockout:
 - A replayed or already-used time-step counts as a failure. `HEAD /secrets.age` consumes a code like GET does.
 - The lock only affects the code path; the bearer always works, so recovery from a lockout or a lost phone is: use the
   bearer from a trusted machine (or reset the seed with `wrangler secret put TOTP_SECRET`).
+
+Diagnostics (bearer only, never expose the seed, codes or client keys):
+- `GET /otp-status` returns `seedSet`, `seedBytes`, `seedValid`, `serverTimeIso`, `serverUnixSeconds`, `currentStep`,
+  `lastAcceptedStep`, `globalFailsLastHour`, `globalFailsLast24h`, `globalLockedUntilIso`, `lockedClientCount`,
+  `trackedClientCount`. Use it to check clock skew, seed length and lock state.
+- `POST /otp-unlock` clears all failure rows, client locks and the global lock (the last accepted step is kept, so
+  replay protection stays) and returns `{ok:true, cleared:{...}}`. This is the recovery for self-lockout.
+
 Codes and seeds are never logged. The age passphrase is still required after download.
 
 ## Use

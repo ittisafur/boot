@@ -95,6 +95,30 @@ check "bearer GET while globally locked" 200 "$(code -H 'CF-Connecting-IP: 192.0
 check "GET /bootstrap.sh while globally locked" 200 "$(code "$URL/bootstrap.sh")"
 stop_server
 
+echo "== scenario 3: status and unlock (fresh state) =="
+start_server
+seed_server
+AUTH=(-H "Authorization: Bearer $TEST_TOKEN")
+check "otp-status without bearer" 401 "$(code "$URL/otp-status")"
+check "otp-unlock without bearer" 401 "$(code -X POST "$URL/otp-unlock")"
+check "GET otp-unlock not allowed" 404 "$(code "${AUTH[@]}" "$URL/otp-unlock")"
+check "otp-status with bearer" 200 "$(code "${AUTH[@]}" "$URL/otp-status")"
+st="$(curl -s "${AUTH[@]}" "$URL/otp-status")"
+check "status seedValid true" true "$(echo "$st" | node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(0,"utf8")).seedValid))')"
+leak=no
+for o in -1 0 1; do echo "$st" | grep -q "$(TOTP_STEP_OFFSET=$o otp)" && leak=yes; done
+echo "$st" | grep -q "$TEST_SEED" && leak=yes
+check "status leaks no seed or valid code" no "$leak"
+L=(-H "CF-Connecting-IP: 203.0.113.77")
+for i in $(seq 5); do code "${L[@]}" -H "X-Boot-OTP: 00000$((i % 10))" "$URL/secrets.age" >/dev/null; done
+check "locked client" 429 "$(code "${L[@]}" -H "X-Boot-OTP: $(otp)" "$URL/secrets.age")"
+st="$(curl -s "${AUTH[@]}" "$URL/otp-status")"
+check "status lockedClientCount>=1" true "$(echo "$st" | node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(0,"utf8")).lockedClientCount>=1))')"
+check "status has no client key" no "$(echo "$st" | grep -q '203.0.113.77' && echo yes || echo no)"
+check "otp-unlock with bearer" 200 "$(code -X POST "${AUTH[@]}" "$URL/otp-unlock")"
+check "valid code works after unlock" 200 "$(code "${L[@]}" -H "X-Boot-OTP: $(otp)" "$URL/secrets.age")"
+stop_server
+
 echo "NOTE: the 100-failures/24h cap is not exercised locally (needs 100 failures spread over >1 h of lock cycles)."
 [ "$fail" = 0 ] && echo "ALL PASS" || echo "SOME FAILED"
 exit "$fail"
