@@ -104,5 +104,10 @@ function mockDoc(key: string): BrowseTabsDoc | null {
     t("firefox", "abc123.default-release", 0, 0, "Mozilla Developer Network", "https://developer.mozilla.org/"),
     t("firefox", "abc123.default-release", 0, 1, "age encryption", "https://age-encryption.org/", true),
   ];
-  return { version: 1, host: m[1], capturedTs: ts, tabs };
+  const profiles = [
+    { browser: "chrome", profile: "Default", name: "Demo Person", user: "demo@example.test" },
+    { browser: "firefox", profile: "abc123.default-release", name: "default-release" },
+  ];
+  // the oldest mock day has no names, like snapshots taken before names were recorded
+  return { version: 1, host: m[1], capturedTs: ts, tabs, ...(m[2] === MOCK_DAYS()[2] ? {} : { profiles }) };
 }

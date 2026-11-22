@@ -117,3 +117,17 @@ console.log(`${n} groups passed`);
   assert.deepEqual(c.sampleEvenly([], 5), []);
   console.log("ok - sampling");
 }
+
+// ---- profile names ----
+{
+  const names = c.profileNames([
+    { profiles: [{ browser: "chrome", profile: "Profile 1", name: "Old name" }] },
+    { profiles: [{ browser: "chrome", profile: "Profile 1", name: "Work (org.test)", user: "me@org.test" }, { browser: "brave", profile: "Default", name: "ACME" }] },
+    {},
+  ]);
+  assert.equal(c.profileLabel(names, "chrome", "Profile 1"), "Work (org.test)"); // newest doc wins
+  assert.equal(c.profileLabel(names, "brave", "Default"), "ACME");
+  assert.equal(c.profileLabel(names, "chrome", "Default"), "Default"); // unknown -> directory name
+  assert.equal(c.profileLabel(names, "firefox", "Profile 1"), "Profile 1"); // same dir name, other browser: no bleed
+  console.log("ok - profile names");
+}

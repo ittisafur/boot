@@ -118,7 +118,8 @@ fn run() -> Result<()> {
         }
         Cmd::TabsJson { stage, host } => {
             let tabs = tabs::extract_dir(&stage)?;
-            let doc = BrowseTabsDoc { version: 1, host: host.unwrap_or_else(default_host), captured_ts: now(), tabs };
+            let profiles = tabs::profiles::resolve(&tabs, &home());
+            let doc = BrowseTabsDoc { version: 1, host: host.unwrap_or_else(default_host), captured_ts: now(), tabs, profiles };
             println!("{}", serde_json::to_string_pretty(&doc)?);
             Ok(())
         }
@@ -151,7 +152,7 @@ fn run() -> Result<()> {
                 eprintln!("boot-agent: browse-push skipped: no tabs found in {}", stage.display());
                 return Ok(());
             }
-            let opts = push::PushOpts { host, state_dir: state, keep_days, dry_run };
+            let opts = push::PushOpts { host, state_dir: state, keep_days, dry_run, home: home() };
             let rep = if dry_run {
                 push::push(&NoNetwork, &recipient, tabs, &opts, now())?
             } else {

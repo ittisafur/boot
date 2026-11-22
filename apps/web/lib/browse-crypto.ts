@@ -235,3 +235,20 @@ export function sampleEvenly<T>(items: T[], max: number): T[] {
   for (let i = 0; i < max; i++) out.push(items[Math.round((i * (items.length - 1)) / (max - 1))]);
   return out;
 }
+
+// ---- profile names ----------------------------------------------------------------------------------------------
+
+export type ProfileNames = Map<string, { name: string; user?: string }>;
+const pk = (browser: string, profile: string) => `${browser}\u0000${profile}`;
+
+/** browser+profile directory -> the name the browser shows. Later docs override earlier ones; older docs may have none. */
+export function profileNames(docs: { profiles?: { browser: string; profile: string; name: string; user?: string }[] }[]): ProfileNames {
+  const m: ProfileNames = new Map();
+  for (const d of docs) for (const p of d.profiles ?? []) if (p.name) m.set(pk(p.browser, p.profile), { name: p.name, user: p.user });
+  return m;
+}
+
+/** Display label for a profile directory; falls back to the directory name when the browser's name is unknown. */
+export function profileLabel(names: ProfileNames, browser: string, profile: string): string {
+  return names.get(pk(browser, profile))?.name ?? profile;
+}

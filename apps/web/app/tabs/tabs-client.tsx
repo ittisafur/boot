@@ -12,6 +12,8 @@ import {
   indexKeys,
   isSafeHref,
   mergeTabs,
+  profileLabel,
+  profileNames,
   sampleEvenly,
   shortUrl,
   snapshotsInRange,
@@ -129,6 +131,13 @@ export function TabsClient() {
     [mode, wanted, docs],
   );
 
+  // Names from every doc read so far (newest wins), so older snapshots without names still get labelled.
+  const names = useMemo(
+    () => profileNames(wanted.filter((s) => docs[s.key]).map((s) => docs[s.key])),
+    [wanted, docs],
+  );
+  const pname = (browser: string, profile: string) => profileLabel(names, browser, profile);
+
   const shown = useMemo(() => filterTabs(doc?.tabs ?? [], query), [doc, query]);
   const groups = useMemo(() => groupTabs(shown), [shown]);
   const mergedShown = useMemo(
@@ -236,7 +245,7 @@ export function TabsClient() {
               <div key={p.profile}>
                 {p.windows.map((w) => (
                   <div key={w.window}>
-                    <h3>{p.profile} &middot; window {w.window + 1}</h3>
+                    <h3>{pname(b.browser, p.profile)} &middot; window {w.window + 1}</h3>
                     <ul className="tablist">
                       {w.tabs.map((t, i) => (
                         <li key={`${t.index}-${i}`}>
@@ -265,7 +274,7 @@ export function TabsClient() {
                 {t.pinned && <span className="badge">pinned</span>}
               </div>
               <div className="tab-host">
-                {urlHost(t.url)} &middot; {t.browser}/{t.profile}
+                {urlHost(t.url)} &middot; {t.browser} / {pname(t.browser, t.profile)}
               </div>
               <TabLink url={t.url} />
               <div className="small muted">

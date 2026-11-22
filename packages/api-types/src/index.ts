@@ -80,7 +80,10 @@ export type BrowseTab = {
 };
 
 /** Plaintext of tabs/<host>/<date>/<HH>.json.age */
-export type BrowseTabsDoc = { version: 1; host: string; capturedTs: number; tabs: BrowseTab[] };
+/** Profile as the browser names it (Chrome `Local State`, Firefox profiles.ini). `profile` is the directory name used in BrowseTab. */
+export type BrowseProfile = { browser: string; profile: string; name: string; user?: string };
+
+export type BrowseTabsDoc = { version: 1; host: string; capturedTs: number; tabs: BrowseTab[]; /** absent in older snapshots */ profiles?: BrowseProfile[] };
 
 export type BrowseListItem = { key: string; size: number; uploaded: string };
 export type BrowseListResponse = { objects: BrowseListItem[]; truncated: boolean; cursor?: string };

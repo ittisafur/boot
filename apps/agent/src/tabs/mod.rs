@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub mod mozlz4;
+pub mod profiles;
 pub mod snss;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -27,6 +28,9 @@ pub struct BrowseTabsDoc {
     pub host: String,
     pub captured_ts: i64,
     pub tabs: Vec<BrowseTab>,
+    /// browser-side profile names for the profiles in `tabs` (absent in older snapshots)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profiles: Vec<profiles::ProfileInfo>,
 }
 
 /// Chromium-family roots relative to the stage dir, with the `browser` label.

@@ -1,7 +1,7 @@
 //! browse-push: tabs -> doc -> skip if unchanged -> age encrypt -> PUT -> GC old keys.
 use super::client::Client;
 use super::crypto;
-use crate::tabs::{BrowseTab, BrowseTabsDoc};
+use crate::tabs::{profiles, BrowseTab, BrowseTabsDoc};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
@@ -15,6 +15,8 @@ pub struct PushOpts {
     pub state_dir: PathBuf,
     pub keep_days: i64,
     pub dry_run: bool,
+    /// home dir whose browser config (Local State, profiles.ini) names the profiles
+    pub home: PathBuf,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -55,9 +57,14 @@ pub fn key_for(host: &str, now: i64) -> String {
     format!("tabs/{host}/{}/{}.json.age", dt.format("%Y-%m-%d"), dt.format("%H"))
 }
 
-/// Hash of the tab set only (not capturedTs), so identical hours are not re-uploaded.
-fn tabs_hash(tabs: &[BrowseTab]) -> Result<String> {
-    Ok(hex::encode(Sha256::digest(serde_json::to_vec(tabs)?)))
+/// Hash of the tab set and its profile names (not capturedTs), so identical hours are not re-uploaded.
+fn tabs_hash(tabs: &[BrowseTab], profs: &[profiles::ProfileInfo]) -> Result<String> {
+    let mut h = Sha256::new();
+    h.update(serde_json::to_vec(tabs)?);
+    if !profs.is_empty() {
+        h.update(serde_json::to_vec(profs)?);
+    }
+    Ok(hex::encode(h.finalize()))
 }
 
 /// Date embedded in `tabs/<host>/<YYYY-MM-DD>/<HH>.json.age`, only if the key belongs to `host`.
@@ -72,11 +79,12 @@ fn key_date(host: &str, key: &str) -> Option<NaiveDate> {
 
 pub fn push(client: &dyn Client, recipient: &str, tabs: Vec<BrowseTab>, opts: &PushOpts, now: i64) -> Result<PushReport> {
     let key = key_for(&opts.host, now);
-    let hash = tabs_hash(&tabs)?;
+    let profs = profiles::resolve(&tabs, &opts.home);
+    let hash = tabs_hash(&tabs, &profs)?;
     let mut st = load_state(&opts.state_dir);
     let mut rep = PushReport { key: key.clone(), ..Default::default() };
 
-    let doc = BrowseTabsDoc { version: 1, host: opts.host.clone(), captured_ts: now, tabs };
+    let doc = BrowseTabsDoc { version: 1, host: opts.host.clone(), captured_ts: now, tabs, profiles: profs };
     let ct = crypto::encrypt(recipient, &serde_json::to_vec(&doc)?)?;
     rep.size = ct.len();
 
@@ -166,7 +174,7 @@ mod tests {
     }
 
     fn opts(dir: &Path) -> PushOpts {
-        PushOpts { host: "pc".into(), state_dir: dir.to_path_buf(), keep_days: 8, dry_run: false }
+        PushOpts { host: "pc".into(), state_dir: dir.to_path_buf(), keep_days: 8, dry_run: false, home: dir.to_path_buf() }
     }
 
     #[test]
