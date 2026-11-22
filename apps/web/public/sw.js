@@ -1,12 +1,26 @@
 /* boot sync service worker.
  * Caches ONLY: the offline page, icons, and immutable /_next/static/* assets.
  * Never caches HTML of authenticated pages, /login, /api/*, non-GET, or Set-Cookie responses. */
-const VERSION = "v1";
+const VERSION = "v2";
 const STATIC_CACHE = `boot-static-${VERSION}`;
-const PRECACHE = ["/offline.html", "/icon-192.png", "/icon-512.png", "/icon-maskable-512.png", "/apple-touch-icon.png"];
+const OFFLINE = "/offline.html";
+const ICONS = ["/icon-192.png", "/icon-512.png", "/icon-maskable-512.png", "/apple-touch-icon.png"];
+const PRECACHE = [OFFLINE, ...ICONS];
+
+// Cloudflare's asset server redirects /offline.html -> /offline. A redirected response cannot be served for a
+// navigation, so store a clean 200 copy of the page body under the /offline.html key.
+async function cacheOffline(cache) {
+  const res = await fetch(OFFLINE);
+  if (!res.ok) throw new Error(`offline page ${res.status}`);
+  await cache.put(OFFLINE, new Response(await res.blob(), { status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } }));
+}
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(STATIC_CACHE).then((c) => c.addAll(PRECACHE)).then(() => self.skipWaiting()));
+  event.waitUntil(
+    caches.open(STATIC_CACHE)
+      .then((c) => Promise.all([cacheOffline(c), c.addAll(ICONS)]))
+      .then(() => self.skipWaiting()),
+  );
 });
 
 self.addEventListener("activate", (event) => {
@@ -45,7 +59,7 @@ self.addEventListener("fetch", (event) => {
   if (req.mode === "navigate") {
     // Network only; the page itself is never stored. Offline fallback only.
     event.respondWith(
-      fetch(req).catch(() => caches.match("/offline.html").then((r) => r || new Response("Offline", { status: 503 }))),
+      fetch(req).catch(() => caches.match(OFFLINE).then((r) => r || new Response("Offline", { status: 503 }))),
     );
   }
 });
