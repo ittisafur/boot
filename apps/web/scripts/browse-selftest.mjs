@@ -106,3 +106,14 @@ console.log(`${n} groups passed`);
   assert.ok(!c.shortUrl("https://accounts.test/signin?rapt=SECRETSECRET").includes("SECRET"));
   console.log("ok - range helpers");
 }
+
+// ---- sampling for long ranges ----
+{
+  const many = Array.from({ length: 1000 }, (_, i) => i);
+  const sm = c.sampleEvenly(many, 240);
+  assert.equal(sm.length, 240); assert.equal(sm[0], 0); assert.equal(sm[239], 999);
+  assert.ok(sm.every((v, i) => i === 0 || v > sm[i - 1]), "strictly increasing, no duplicates");
+  assert.deepEqual(c.sampleEvenly([1, 2, 3], 240), [1, 2, 3]);
+  assert.deepEqual(c.sampleEvenly([], 5), []);
+  console.log("ok - sampling");
+}

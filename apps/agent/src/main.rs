@@ -36,7 +36,7 @@ enum Cmd {
         host: Option<String>,
         #[arg(long)]
         dry_run: bool,
-        #[arg(long, default_value_t = 8)]
+        #[arg(long, default_value_t = 365)]
         keep_days: i64,
     },
 }

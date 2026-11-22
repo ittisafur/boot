@@ -227,3 +227,11 @@ export function shortUrl(url: string, max = 90): string {
     return url.length > max ? `${url.slice(0, max - 1)}…` : url;
   }
 }
+
+/** At most `max` items spread evenly across `items`, always keeping the first and the last. Order is preserved. */
+export function sampleEvenly<T>(items: T[], max: number): T[] {
+  if (max < 2 || items.length <= max) return items.length <= max ? items : [items[items.length - 1]];
+  const out: T[] = [];
+  for (let i = 0; i < max; i++) out.push(items[Math.round((i * (items.length - 1)) / (max - 1))]);
+  return out;
+}

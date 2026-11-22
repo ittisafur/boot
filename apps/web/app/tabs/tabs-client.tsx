@@ -12,6 +12,7 @@ import {
   indexKeys,
   isSafeHref,
   mergeTabs,
+  sampleEvenly,
   shortUrl,
   snapshotsInRange,
   urlHost,
@@ -24,6 +25,7 @@ import "./tabs.css";
 
 type Phase = "loading" | "locked" | "ready" | "error";
 type Mode = "snapshot" | "seen";
+const MAX_SEEN = 240;
 
 const WHEN = new Intl.DateTimeFormat(undefined, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 /** "YYYY-MM-DD" + hour (local) -> readable local label */
@@ -82,7 +84,9 @@ export function TabsClient() {
 
   const current = mode === "snapshot" ? snaps[pos] : undefined;
   // Keys to decrypt: one snapshot, or every snapshot in the range for the "all tabs seen" view.
-  const wanted = useMemo(() => (mode === "snapshot" ? (current ? [current] : []) : snaps), [mode, current, snaps]);
+  // A year of hourly snapshots is thousands of files: the merged view reads an even sample of at most MAX_SEEN of them.
+  const seenSnaps = useMemo(() => sampleEvenly(snaps, MAX_SEEN), [snaps]);
+  const wanted = useMemo(() => (mode === "snapshot" ? (current ? [current] : []) : seenSnaps), [mode, current, seenSnaps]);
 
   useEffect(() => {
     let live = true;
@@ -213,7 +217,8 @@ export function TabsClient() {
         </div>
         <p className="small muted" role="status">
           {copied || (total ? `${count} of ${total} ${mode === "seen" ? "distinct tabs" : "tabs"}` : "")}
-          {mode === "seen" && snaps.length > 0 && ` across ${snaps.length} snapshot${snaps.length === 1 ? "" : "s"}`}
+          {mode === "seen" && snaps.length > 0 && ` across ${seenSnaps.length} snapshot${seenSnaps.length === 1 ? "" : "s"}`}
+          {mode === "seen" && seenSnaps.length < snaps.length && ` (sampled from ${snaps.length}; narrow the range for every snapshot)`}
         </p>
       </div>
 

@@ -67,7 +67,7 @@ const keyPath = (key: string) => key.split("/").map(encodeURIComponent).join("/"
 export async function listKeys(prefix: string): Promise<BrowseListResponse["objects"]> {
   const out: BrowseListResponse["objects"] = [];
   let cursor: string | undefined;
-  for (let i = 0; i < 20; i++) {
+  for (let i = 0; i < 60; i++) { // 60k keys: a year of hourly snapshots for several hosts
     const q = new URLSearchParams({ prefix, limit: "1000" });
     if (cursor) q.set("cursor", cursor);
     const res = await fetch(`/api/browse?${q}`, { cache: "no-store", credentials: "same-origin" });
