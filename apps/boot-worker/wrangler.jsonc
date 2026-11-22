@@ -4,7 +4,10 @@
   "workers_dev": false,
   "preview_urls": false,
   "compatibility_date": "2025-09-01",
-  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "levantar-boot" }],
+  "r2_buckets": [
+    { "binding": "BUCKET", "bucket_name": "levantar-boot" },
+    { "binding": "BROWSE", "bucket_name": "levantar-browse" }
+  ],
   "routes": [{ "pattern": "boot.levantarlabs.com", "custom_domain": true }],
   "durable_objects": { "bindings": [{ "name": "OTP_GUARD", "class_name": "OtpGuard" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["OtpGuard"] }],

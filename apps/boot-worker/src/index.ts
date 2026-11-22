@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { DurableObject } from "cloudflare:workers";
-import { SYNC_TAGS, type SyncReport, type SyncSetStatus, type StoredSyncReport, type SyncStatusAck, type SyncHostsResponse, WebLoginResponse } from "@boot/api-types";
+import { SYNC_TAGS, type SyncReport, type SyncSetStatus, type RemoteStatus, type BrowseListResponse, type BrowsePutResponse, BROWSE_MAX_BYTES, type StoredSyncReport, type SyncStatusAck, type SyncHostsResponse, WebLoginResponse } from "@boot/api-types";
 import { clientKey, base32Decode, TOTP_STEP_S, TOTP_WINDOW_STEPS, TOTP_MIN_SEED_BYTES, totpMatch, normalizePhrase, parsePhrase, phraseHash, ctEqualStr, pbkdf2Verify } from "@boot/otp";
 
 export { clientKey };
@@ -8,6 +8,7 @@ export { clientKey };
 type Env = {
   Bindings: {
     BUCKET: R2Bucket;
+    BROWSE: R2Bucket; // levantar-browse: age-encrypted browse index objects (ciphertext only)
     BOOT_TOKEN: string; // wrangler secret; bearer for every write and for /state
     WEB_PASSWORD_HASH?: string; // wrangler secret; pbkdf2-sha256$<iters>$<saltB64>$<hashB64>. Unset/malformed => /web-login always 401
     WEB_TOKEN?: string; // wrangler secret; scoped bearer for the web UI Worker (WEB_ROUTES only)
@@ -289,7 +290,11 @@ app.use("*", async (c, next) => {
     const auth = c.req.header("Authorization");
     const full = await tokenOk(auth, c.env.BOOT_TOKEN);
     // The web UI Worker holds WEB_TOKEN, a scoped credential: only these routes, never secrets/state/backup-codes/publish.
-    const web = !full && WEB_ROUTES.has(`${c.req.method} ${c.req.path}`) && (await tokenOk(auth, c.env.WEB_TOKEN));
+    // GET only (never HEAD/PUT/DELETE): /browse list and /browse/<key> read.
+    const webScoped =
+      WEB_ROUTES.has(`${c.req.method} ${c.req.path}`) ||
+      (c.req.method === "GET" && (c.req.path === "/browse" || c.req.path.startsWith("/browse/")));
+    const web = !full && webScoped && (await tokenOk(auth, c.env.WEB_TOKEN));
     if (!full && !web) return c.text("unauthorized\n", 401, { "WWW-Authenticate": "Bearer", ...noStore });
   }
   await next();
@@ -454,7 +459,7 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object
 /** Validate untrusted JSON as a SyncReport; returns a rebuilt copy (unknown keys dropped) or null. */
 function parseSyncReport(raw: unknown): SyncReport | null {
   if (!isObj(raw)) return null;
-  const { host, at, lastPushTs, sets, unpushedRepos, client } = raw;
+  const { host, at, lastPushTs, sets, unpushedRepos, client, remote } = raw;
   if (typeof host !== "string" || !NAME_RE.test(host)) return null;
   if (typeof at !== "string" || at.length === 0 || at.length > 64) return null;
   if (lastPushTs !== null && !isTs(lastPushTs)) return null;
@@ -484,6 +489,14 @@ function parseSyncReport(raw: unknown): SyncReport | null {
   if (client !== undefined) {
     if (typeof client !== "string" || client.length > 64) return null;
     out.client = client;
+  }
+  if (remote !== undefined) {
+    if (!isObj(remote)) return null;
+    const { storedBytes, budgetBytes, measuredTs } = remote;
+    const num = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
+    if (!num(storedBytes) || !num(budgetBytes) || !num(measuredTs)) return null;
+    const r: RemoteStatus = { storedBytes, budgetBytes, measuredTs };
+    out.remote = r;
   }
   return out;
 }
@@ -522,6 +535,112 @@ app.get("/sync/hosts", async (c) => {
   }
   const res: SyncHostsResponse = { hosts };
   return c.json(res, 200, noStore);
+});
+
+// ---- browse index (R2 BROWSE) ----------------------------------------------
+// PUT/DELETE: full bearer only (WEB_TOKEN scope is GET-only, see middleware). Objects are opaque ciphertext.
+
+const BROWSE_KEY_RE = /^[A-Za-z0-9._\-\/]{1,200}$/;
+const BROWSE_DEFAULT_LIMIT = 100;
+const BROWSE_MAX_LIMIT = 1000;
+
+/** Decode once from the raw URL path, then validate the decoded value. Prefix (list) may end in "/". */
+function browseKeyOk(k: string, isPrefix = false): boolean {
+  if (isPrefix && k === "") return true;
+  if (!BROWSE_KEY_RE.test(k)) return false;
+  if (k.includes("..") || k.includes("//") || k.startsWith("/")) return false;
+  if (!isPrefix && k.endsWith("/")) return false;
+  return true;
+}
+
+function browseKey(c: any): string | null {
+  const raw = new URL(c.req.url).pathname;
+  if (!raw.startsWith("/browse/")) return null;
+  let k: string;
+  try {
+    k = decodeURIComponent(raw.slice("/browse/".length));
+  } catch {
+    return null;
+  }
+  return browseKeyOk(k) ? k : null;
+}
+
+app.get("/browse", async (c) => {
+  const prefix = c.req.query("prefix") ?? "";
+  if (!browseKeyOk(prefix, true)) return c.text("bad prefix\n", 400, noStore);
+  const limRaw = c.req.query("limit");
+  let limit = BROWSE_DEFAULT_LIMIT;
+  if (limRaw !== undefined) {
+    if (!/^\d{1,5}$/.test(limRaw) || Number(limRaw) < 1) return c.text("bad limit\n", 400, noStore);
+    limit = Math.min(Number(limRaw), BROWSE_MAX_LIMIT);
+  }
+  const cursor = c.req.query("cursor");
+  if (cursor !== undefined && (cursor.length === 0 || cursor.length > 2048)) return c.text("bad cursor\n", 400, noStore);
+  const listed = await c.env.BROWSE.list({ prefix: prefix || undefined, limit, cursor });
+  const res: BrowseListResponse = {
+    objects: listed.objects.map((o) => ({ key: o.key, size: o.size, uploaded: o.uploaded.toISOString() })),
+    truncated: listed.truncated,
+    ...(listed.truncated ? { cursor: listed.cursor } : {}),
+  };
+  return c.json(res, 200, { "Cache-Control": "private, no-store" });
+});
+
+app.put("/browse/*", async (c) => {
+  const key = browseKey(c);
+  if (!key) return c.text("bad key\n", 400, noStore);
+  const len = Number(c.req.header("Content-Length") ?? "0");
+  if (len > BROWSE_MAX_BYTES) return c.text("too large\n", 413, noStore);
+  const body = await c.req.arrayBuffer();
+  if (body.byteLength > BROWSE_MAX_BYTES) return c.text("too large\n", 413, noStore);
+  if (body.byteLength === 0) return c.text("empty body\n", 400, noStore);
+  await c.env.BROWSE.put(key, body, { httpMetadata: { contentType: "application/octet-stream" } });
+  const res: BrowsePutResponse = { ok: true, key, size: body.byteLength };
+  return c.json(res, 201, noStore);
+});
+
+app.delete("/browse/*", async (c) => {
+  const key = browseKey(c);
+  if (!key) return c.text("bad key\n", 400, noStore);
+  await c.env.BROWSE.delete(key);
+  return c.json({ ok: true }, 200, noStore);
+});
+
+app.get("/browse/*", async (c) => {
+  const key = browseKey(c);
+  if (!key) return c.text("bad key\n", 400, noStore);
+  const headers: Record<string, string> = {
+    "Content-Type": "application/octet-stream",
+    "Cache-Control": "private, no-store",
+    "Accept-Ranges": "bytes",
+  };
+  const rangeH = c.req.header("Range");
+  const m = rangeH ? /^bytes=(\d*)-(\d*)$/.exec(rangeH.trim()) : null;
+  if (m && (m[1] !== "" || m[2] !== "")) {
+    const head = await c.env.BROWSE.head(key);
+    if (!head) return c.text("not found\n", 404, noStore);
+    const size = head.size;
+    let start: number;
+    let end: number;
+    if (m[1] === "") {
+      const n = Number(m[2]);
+      if (n === 0) return new Response(null, { status: 416, headers: { ...headers, "Content-Range": `bytes */${size}` } });
+      start = Math.max(0, size - n);
+      end = size - 1;
+    } else {
+      start = Number(m[1]);
+      end = m[2] === "" ? size - 1 : Math.min(Number(m[2]), size - 1);
+    }
+    if (start >= size || end < start) return new Response(null, { status: 416, headers: { ...headers, "Content-Range": `bytes */${size}` } });
+    const obj = await c.env.BROWSE.get(key, { range: { offset: start, length: end - start + 1 } });
+    if (!obj) return c.text("not found\n", 404, noStore);
+    return new Response((obj as R2ObjectBody).body, {
+      status: 206,
+      headers: { ...headers, "Content-Range": `bytes ${start}-${end}/${size}`, "Content-Length": String(end - start + 1) },
+    });
+  }
+  const obj = await c.env.BROWSE.get(key);
+  if (!obj) return c.text("not found\n", 404, noStore);
+  return new Response(obj.body, { headers: { ...headers, "Content-Length": String(obj.size) } });
 });
 
 app.notFound((c) => c.text("not found\n", 404, noStore));
