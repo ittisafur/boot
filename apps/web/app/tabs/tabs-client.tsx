@@ -1,27 +1,49 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { BrowseTabsDoc } from "@boot/api-types";
 import { decryptToJson, listKeys, loadIdentity, NotUnlockedError } from "@/lib/browse-client";
-import { filterTabs, groupTabs, indexKeys, isSafeHref, lastDays, urlHost, urlsText, type TabsIndex } from "@/lib/browse-crypto";
+import {
+  availableRange,
+  clampRange,
+  filterTabs,
+  groupTabs,
+  indexKeys,
+  isSafeHref,
+  mergeTabs,
+  shortUrl,
+  snapshotsInRange,
+  urlHost,
+  urlsText,
+  type MergedTab,
+  type SnapshotRef,
+  type TabsIndex,
+} from "@/lib/browse-crypto";
 import "./tabs.css";
 
 type Phase = "loading" | "locked" | "ready" | "error";
+type Mode = "snapshot" | "seen";
+
+const WHEN = new Intl.DateTimeFormat(undefined, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+/** "YYYY-MM-DD" + hour (local) -> readable local label */
+const label = (day: string, hour: number) => WHEN.format(new Date(`${day}T${String(hour).padStart(2, "0")}:00:00`));
+const labelAt = (at: string) => label(at.slice(0, 10), Number(at.slice(11, 13)));
 
 export function TabsClient() {
   const [phase, setPhase] = useState<Phase>("loading");
   const [error, setError] = useState("");
   const [index, setIndex] = useState<TabsIndex | null>(null);
   const [host, setHost] = useState("");
-  const [day, setDay] = useState("");
-  const [hour, setHour] = useState<number | null>(null);
-  const [doc, setDoc] = useState<BrowseTabsDoc | null>(null);
-  const [docBusy, setDocBusy] = useState(false);
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [mode, setMode] = useState<Mode>("snapshot");
+  const [pos, setPos] = useState(0);
+  const [docs, setDocs] = useState<Record<string, BrowseTabsDoc>>({});
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [query, setQuery] = useState("");
   const [copied, setCopied] = useState("");
-
-  const days = useMemo(() => lastDays(7, new Date(), true), []);
+  const cache = useRef(new Map<string, BrowseTabsDoc>());
 
   useEffect(() => {
     (async () => {
@@ -30,51 +52,92 @@ export function TabsClient() {
         const idx = indexKeys((await listKeys("tabs/")).map((o) => o.key), true);
         setIndex(idx);
         setHost(idx.hosts[0] ?? "");
-        setDay(days.find((d) => idx.hosts[0] && idx.byHost[idx.hosts[0]]?.[d]) ?? days[0]);
         setPhase("ready");
       } catch (e) {
         setError((e as Error).message);
         setPhase("error");
       }
     })();
-  }, [days]);
+  }, []);
 
-  const hours = useMemo(
-    () => Object.keys(index?.byHost[host]?.[day] ?? {}).map(Number).sort((a, b) => a - b),
-    [index, host, day],
+  // What the bucket actually holds for this host: the picker can't go outside it.
+  const avail = useMemo(() => (index && host ? availableRange(index, host) : null), [index, host]);
+
+  // Default range: the latest day with data. Re-clamped whenever the host (and so the available range) changes.
+  useEffect(() => {
+    if (!avail) return;
+    const r = clampRange(from, to, avail.min, avail.max);
+    if (!from || !to) return void (setFrom(avail.max), setTo(avail.max));
+    if (r.from !== from) setFrom(r.from);
+    if (r.to !== to) setTo(r.to);
+  }, [avail, from, to]);
+
+  const snaps: SnapshotRef[] = useMemo(
+    () => (index && host && from && to ? snapshotsInRange(index, host, from, to) : []),
+    [index, host, from, to],
   );
 
-  // Default to the latest hour of the chosen day.
-  useEffect(() => setHour(hours.length ? hours[hours.length - 1] : null), [hours]);
+  // Snapshot mode: jump to the newest snapshot of the range whenever the range changes.
+  useEffect(() => setPos(Math.max(0, snaps.length - 1)), [snaps]);
 
-  const key = hour === null ? undefined : index?.byHost[host]?.[day]?.[hour];
+  const current = mode === "snapshot" ? snaps[pos] : undefined;
+  // Keys to decrypt: one snapshot, or every snapshot in the range for the "all tabs seen" view.
+  const wanted = useMemo(() => (mode === "snapshot" ? (current ? [current] : []) : snaps), [mode, current, snaps]);
 
   useEffect(() => {
-    setDoc(null);
-    if (!key) return;
     let live = true;
-    setDocBusy(true);
     setError("");
-    decryptToJson(key)
-      .then((d) => live && setDoc(d))
-      .catch((e: Error) => {
-        if (!live) return;
-        if (e instanceof NotUnlockedError) setPhase("locked");
-        else setError(e.message);
-      })
-      .finally(() => live && setDocBusy(false));
+    const missing = wanted.filter((s) => !cache.current.has(s.key));
+    const publish = () => live && setDocs(Object.fromEntries(wanted.filter((s) => cache.current.has(s.key)).map((s) => [s.key, cache.current.get(s.key)!])));
+    publish();
+    if (missing.length === 0) return void setProgress(null);
+    let done = 0;
+    setProgress({ done, total: missing.length });
+    const queue = [...missing];
+    const worker = async () => {
+      for (let s = queue.shift(); s && live; s = queue.shift()) {
+        try {
+          cache.current.set(s.key, await decryptToJson(s.key));
+        } catch (e) {
+          if (!live) return;
+          if (e instanceof NotUnlockedError) return setPhase("locked");
+          setError((e as Error).message);
+        }
+        done++;
+        if (live) {
+          setProgress({ done, total: missing.length });
+          if (mode === "snapshot" || done % 8 === 0) publish();
+        }
+      }
+    };
+    Promise.all(Array.from({ length: Math.min(6, missing.length) }, worker)).then(() => {
+      publish();
+      if (live) setProgress(null);
+    });
     return () => {
       live = false;
     };
-  }, [key]);
+  }, [wanted, mode]);
+
+  const doc = current ? docs[current.key] : undefined;
+  const merged: MergedTab[] = useMemo(
+    () => (mode === "seen" ? mergeTabs(wanted.filter((s) => docs[s.key]).map((s) => ({ day: s.day, hour: s.hour, tabs: docs[s.key].tabs }))) : []),
+    [mode, wanted, docs],
+  );
 
   const shown = useMemo(() => filterTabs(doc?.tabs ?? [], query), [doc, query]);
   const groups = useMemo(() => groupTabs(shown), [shown]);
+  const mergedShown = useMemo(
+    () => merged.filter((t) => filterTabs([{ ...t, window: 0, index: 0, lastActiveTs: null }], query).length > 0),
+    [merged, query],
+  );
 
   async function copyAll() {
+    const urls = mode === "snapshot" ? urlsText(shown) : mergedShown.map((t) => t.url).join("\n");
+    const n = mode === "snapshot" ? shown.length : mergedShown.length;
     try {
-      await navigator.clipboard.writeText(urlsText(shown));
-      setCopied(`Copied ${shown.length} URL${shown.length === 1 ? "" : "s"}.`);
+      await navigator.clipboard.writeText(urls);
+      setCopied(`Copied ${n} URL${n === 1 ? "" : "s"}.`);
     } catch {
       setCopied("Copy failed. Your browser blocked clipboard access.");
     }
@@ -89,8 +152,10 @@ export function TabsClient() {
     );
   }
   if (phase === "error") return <p className="banner bad" role="alert">{error}</p>;
+  if (!index || index.hosts.length === 0 || !avail) return <p className="muted">No tab snapshots found yet.</p>;
 
-  if (!index || index.hosts.length === 0) return <p className="muted">No tab snapshots found yet.</p>;
+  const count = mode === "snapshot" ? shown.length : mergedShown.length;
+  const total = mode === "snapshot" ? (doc?.tabs.length ?? 0) : merged.length;
 
   return (
     <>
@@ -98,78 +163,123 @@ export function TabsClient() {
         {index.hosts.length > 1 && (
           <div className="row-ctl">
             <label htmlFor="host">Host</label>
-            <select id="host" value={host} onChange={(e) => setHost(e.target.value)}>
+            <select id="host" value={host} onChange={(e) => { setHost(e.target.value); setFrom(""); setTo(""); }}>
               {index.hosts.map((h) => <option key={h}>{h}</option>)}
             </select>
           </div>
         )}
-        <div className="days" role="group" aria-label="Day">
-          {days.map((d) => {
-            const has = !!index.byHost[host]?.[d];
-            return (
-              <button key={d} type="button" className="chip" aria-pressed={d === day} disabled={!has} onClick={() => setDay(d)}>
-                {d.slice(5)}
-              </button>
-            );
-          })}
+
+        <fieldset className="range">
+          <legend>Date range (local time)</legend>
+          <div className="row-ctl">
+            <label htmlFor="from">From</label>
+            <input id="from" type="date" value={from} min={avail.min} max={to || avail.max} onChange={(e) => setFrom(e.target.value)} />
+            <label htmlFor="to">To</label>
+            <input id="to" type="date" value={to} min={from || avail.min} max={avail.max} onChange={(e) => setTo(e.target.value)} />
+          </div>
+          <div className="row-ctl">
+            <button type="button" className="chip" onClick={() => { setFrom(avail.max); setTo(avail.max); }}>Latest day</button>
+            <button type="button" className="chip" onClick={() => { setFrom(avail.min); setTo(avail.max); }}>All data</button>
+          </div>
+          <p className="small muted">
+            Synced data: {avail.min} to {avail.max} ({avail.snapshots} snapshots). Older dates are not available.
+          </p>
+        </fieldset>
+
+        <div className="days" role="group" aria-label="View">
+          <button type="button" className="chip" aria-pressed={mode === "snapshot"} onClick={() => setMode("snapshot")}>One snapshot</button>
+          <button type="button" className="chip" aria-pressed={mode === "seen"} onClick={() => setMode("seen")}>All tabs seen in range</button>
         </div>
-        {hours.length > 0 && hour !== null && (
+
+        {mode === "snapshot" && snaps.length > 0 && current && (
           <div className="hour">
-            <label htmlFor="hour">Hour (local time): <strong>{String(hour).padStart(2, "0")}:00</strong></label>
+            <label htmlFor="snap">Snapshot: <strong>{label(current.day, current.hour)}</strong> ({pos + 1} of {snaps.length})</label>
             <input
-              id="hour"
+              id="snap"
               type="range"
               min={0}
-              max={hours.length - 1}
+              max={snaps.length - 1}
               step={1}
-              value={Math.max(0, hours.indexOf(hour))}
-              onChange={(e) => setHour(hours[Number(e.target.value)])}
-              aria-valuetext={`${String(hour).padStart(2, "0")}:00 local time, ${hours.indexOf(hour) + 1} of ${hours.length} snapshots`}
+              value={pos}
+              onChange={(e) => setPos(Number(e.target.value))}
+              aria-valuetext={`${label(current.day, current.hour)}, ${pos + 1} of ${snaps.length} snapshots`}
             />
           </div>
         )}
+
         <div className="row-ctl">
           <input type="search" aria-label="Search title or URL" placeholder="Search title or URL" value={query} onChange={(e) => setQuery(e.target.value)} />
-          <button type="button" onClick={copyAll} disabled={shown.length === 0}>Copy all URLs</button>
+          <button type="button" onClick={copyAll} disabled={count === 0}>Copy all URLs</button>
         </div>
-        <p className="small muted" role="status">{copied || (doc ? `${shown.length} of ${doc.tabs.length} tabs` : "")}</p>
+        <p className="small muted" role="status">
+          {copied || (total ? `${count} of ${total} ${mode === "seen" ? "distinct tabs" : "tabs"}` : "")}
+          {mode === "seen" && snaps.length > 0 && ` across ${snaps.length} snapshot${snaps.length === 1 ? "" : "s"}`}
+        </p>
       </div>
 
       {error && <p className="banner bad" role="alert">{error}</p>}
-      {docBusy && <p className="muted" role="status">Decrypting...</p>}
-      {hours.length === 0 && <p className="muted">No snapshots for this day.</p>}
-      {doc && shown.length === 0 && <p className="muted">{doc.tabs.length === 0 ? "This snapshot has no tabs." : "No tabs match your search."}</p>}
+      {progress && <p className="muted" role="status">Decrypting {progress.done}/{progress.total}...</p>}
+      {snaps.length === 0 && <p className="muted">No snapshots in this range.</p>}
 
-      {groups.map((b) => (
-        <section className="group" key={b.browser} aria-label={b.browser}>
-          <h2>{b.browser}</h2>
-          {b.profiles.map((p) => (
-            <div key={p.profile}>
-              {p.windows.map((w) => (
-                <div key={w.window}>
-                  <h3>{p.profile} &middot; window {w.window + 1}</h3>
-                  <ul className="tablist">
-                    {w.tabs.map((t, i) => (
-                      <li key={`${t.index}-${i}`}>
-                        <div className="tab-title">
-                          {t.title || t.url}
-                          {t.pinned && <span className="badge">pinned</span>}
-                        </div>
-                        <div className="tab-host">{urlHost(t.url)}</div>
-                        {isSafeHref(t.url) ? (
-                          <a className="tab-link" href={t.url} target="_blank" rel="noopener noreferrer">{t.url}</a>
-                        ) : (
-                          <span className="tab-link muted">{t.url}</span>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ))}
-            </div>
+      {mode === "snapshot" && doc && shown.length === 0 && <p className="muted">{doc.tabs.length === 0 ? "This snapshot has no tabs." : "No tabs match your search."}</p>}
+
+      {mode === "snapshot" &&
+        groups.map((b) => (
+          <section className="group" key={b.browser} aria-label={b.browser}>
+            <h2>{b.browser}</h2>
+            {b.profiles.map((p) => (
+              <div key={p.profile}>
+                {p.windows.map((w) => (
+                  <div key={w.window}>
+                    <h3>{p.profile} &middot; window {w.window + 1}</h3>
+                    <ul className="tablist">
+                      {w.tabs.map((t, i) => (
+                        <li key={`${t.index}-${i}`}>
+                          <div className="tab-title">
+                            {t.title || t.url}
+                            {t.pinned && <span className="badge">pinned</span>}
+                          </div>
+                          <div className="tab-host">{urlHost(t.url)}</div>
+                          <TabLink url={t.url} />
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ))}
+              </div>
+            ))}
+          </section>
+        ))}
+
+      {mode === "seen" && (
+        <ul className="tablist seen">
+          {mergedShown.map((t) => (
+            <li key={`${t.browser}|${t.profile}|${t.url}`}>
+              <div className="tab-title">
+                {t.title || t.url}
+                {t.pinned && <span className="badge">pinned</span>}
+              </div>
+              <div className="tab-host">
+                {urlHost(t.url)} &middot; {t.browser}/{t.profile}
+              </div>
+              <TabLink url={t.url} />
+              <div className="small muted">
+                {t.firstSeen === t.lastSeen ? `seen ${labelAt(t.firstSeen)}` : `${labelAt(t.firstSeen)} → ${labelAt(t.lastSeen)}`} &middot; in {t.snapshots} snapshot{t.snapshots === 1 ? "" : "s"}
+              </div>
+            </li>
           ))}
-        </section>
-      ))}
+        </ul>
+      )}
+      {mode === "seen" && !progress && merged.length > 0 && mergedShown.length === 0 && <p className="muted">No tabs match your search.</p>}
     </>
+  );
+}
+
+/** Compact link text (no query/fragment); the full URL stays in the href and the tooltip. */
+function TabLink({ url }: { url: string }) {
+  return isSafeHref(url) ? (
+    <a className="tab-link" href={url} target="_blank" rel="noopener noreferrer" title={url}>{shortUrl(url)}</a>
+  ) : (
+    <span className="tab-link muted">{shortUrl(url)}</span>
   );
 }

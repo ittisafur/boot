@@ -77,7 +77,11 @@ function upstreamError(status: number): Response {
 
 const MOCK_HOST = "mock-laptop";
 const MOCK_HOURS = [8, 9, 14, 21];
-const MOCK_DAYS = () => lastDays(3);
+// today, yesterday and 4 days ago: a gap day so the UI's range logic is exercised (demo data only)
+const MOCK_DAYS = () => {
+  const d = lastDays(5);
+  return [d[0], d[1], d[4]];
+};
 
 function mockList(prefix: string): BrowseListResponse {
   const objects = MOCK_DAYS().flatMap((day) =>

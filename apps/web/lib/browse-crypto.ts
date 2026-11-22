@@ -152,3 +152,78 @@ export function groupTabs(tabs: BrowseTab[]): TabBrowser[] {
 export function urlsText(tabs: BrowseTab[]): string {
   return tabs.map((t) => t.url).filter(isSafeHref).join("\n");
 }
+
+// ---- date range over what the bucket actually holds -------------------------------------------------------------
+
+export type SnapshotRef = { day: string; hour: number; key: string };
+
+/** Earliest and latest day (local) that has at least one snapshot for the host, or null when it has none. */
+export function availableRange(index: TabsIndex, host: string): { min: string; max: string; snapshots: number } | null {
+  const days = Object.keys(index.byHost[host] ?? {}).sort();
+  if (days.length === 0) return null;
+  let snapshots = 0;
+  for (const d of days) snapshots += Object.keys(index.byHost[host][d]).length;
+  return { min: days[0], max: days[days.length - 1], snapshots };
+}
+
+/** Clamp a [from, to] day range into [min, max] and order it. Day strings compare lexicographically. */
+export function clampRange(from: string, to: string, min: string, max: string): { from: string; to: string } {
+  const c = (d: string) => (d < min ? min : d > max ? max : d);
+  const a = c(from || min), b = c(to || max);
+  return a <= b ? { from: a, to: b } : { from: b, to: a };
+}
+
+/** Every snapshot of the host with from <= day <= to, oldest first. */
+export function snapshotsInRange(index: TabsIndex, host: string, from: string, to: string): SnapshotRef[] {
+  const out: SnapshotRef[] = [];
+  const days = index.byHost[host] ?? {};
+  for (const day of Object.keys(days).sort()) {
+    if (day < from || day > to) continue;
+    for (const h of Object.keys(days[day]).map(Number).sort((a, b) => a - b)) out.push({ day, hour: h, key: days[day][h] });
+  }
+  return out;
+}
+
+export type MergedTab = {
+  browser: string;
+  profile: string;
+  title: string;
+  url: string;
+  pinned: boolean;
+  /** sortable "YYYY-MM-DDTHH" (local) of the first / last snapshot the tab appeared in */
+  firstSeen: string;
+  lastSeen: string;
+  snapshots: number;
+};
+
+/** Tabs seen across snapshots, de-duplicated by browser+profile+url. `docs` must be oldest first. Newest title wins. */
+export function mergeTabs(docs: { day: string; hour: number; tabs: BrowseTab[] }[]): MergedTab[] {
+  const map = new Map<string, MergedTab>();
+  for (const d of docs) {
+    const at = `${d.day}T${String(d.hour).padStart(2, "0")}`;
+    for (const t of d.tabs) {
+      const k = `${t.browser}\u0000${t.profile}\u0000${t.url}`;
+      const m = map.get(k);
+      if (m) {
+        m.lastSeen = at;
+        m.snapshots++;
+        if (t.title) m.title = t.title;
+        m.pinned = t.pinned;
+      } else {
+        map.set(k, { browser: t.browser, profile: t.profile, title: t.title, url: t.url, pinned: t.pinned, firstSeen: at, lastSeen: at, snapshots: 1 });
+      }
+    }
+  }
+  return [...map.values()].sort((a, b) => (a.lastSeen === b.lastSeen ? a.title.localeCompare(b.title) : a.lastSeen < b.lastSeen ? 1 : -1));
+}
+
+/** Compact display form of a URL: host + path, no query/fragment (those can be long and carry tokens). Full URL stays in the href. */
+export function shortUrl(url: string, max = 90): string {
+  try {
+    const u = new URL(url);
+    const s = `${u.host}${u.pathname === "/" ? "" : u.pathname}${u.search || u.hash ? "?…" : ""}`;
+    return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+  } catch {
+    return url.length > max ? `${url.slice(0, max - 1)}…` : url;
+  }
+}

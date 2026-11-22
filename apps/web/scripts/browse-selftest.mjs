@@ -81,3 +81,28 @@ await t("url helpers", () => {
 });
 
 console.log(`${n} groups passed`);
+
+// ---- range helpers (derived from what exists, nothing hardcoded) ----
+{
+  const keys = ["tabs/h1/2026-11-20/09.json.age", "tabs/h1/2026-11-20/23.json.age", "tabs/h1/2026-11-22/05.json.age", "tabs/h2/2026-11-25/01.json.age"];
+  const idx = c.indexKeys(keys); // UTC mode keeps the key's own day/hour
+  assert.deepEqual(c.availableRange(idx, "h1"), { min: "2026-11-20", max: "2026-11-22", snapshots: 3 });
+  assert.equal(c.availableRange(idx, "nope"), null);
+  assert.deepEqual(c.clampRange("2026-01-01", "2030-01-01", "2026-11-20", "2026-11-22"), { from: "2026-11-20", to: "2026-11-22" });
+  assert.deepEqual(c.clampRange("2026-11-22", "2026-11-20", "2026-11-20", "2026-11-22"), { from: "2026-11-20", to: "2026-11-22" });
+  assert.deepEqual(c.snapshotsInRange(idx, "h1", "2026-11-20", "2026-11-21").map((x) => `${x.day}/${x.hour}`), ["2026-11-20/9", "2026-11-20/23"]);
+  assert.equal(c.snapshotsInRange(idx, "h1", "2026-12-01", "2026-12-02").length, 0);
+  const tab = (url, title, extra = {}) => ({ browser: "chrome", profile: "Default", window: 0, index: 0, title, url, pinned: false, lastActiveTs: null, ...extra });
+  const merged = c.mergeTabs([
+    { day: "2026-11-20", hour: 9, tabs: [tab("https://a.test/", "A old"), tab("https://b.test/", "B")] },
+    { day: "2026-11-22", hour: 5, tabs: [tab("https://a.test/", "A new"), tab("https://c.test/", "C", { browser: "brave" })] },
+  ]);
+  assert.equal(merged.length, 3);
+  const a = merged.find((m) => m.url === "https://a.test/");
+  assert.deepEqual([a.title, a.firstSeen, a.lastSeen, a.snapshots], ["A new", "2026-11-20T09", "2026-11-22T05", 2]);
+  assert.equal(merged[0].lastSeen, "2026-11-22T05"); // most recently seen first
+  assert.equal(c.shortUrl("https://x.test/a/b?token=SECRET#f"), "x.test/a/b?\u2026");
+  assert.equal(c.shortUrl("https://x.test/"), "x.test");
+  assert.ok(!c.shortUrl("https://accounts.test/signin?rapt=SECRETSECRET").includes("SECRET"));
+  console.log("ok - range helpers");
+}

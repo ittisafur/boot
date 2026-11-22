@@ -22,3 +22,8 @@ select { font: inherit; padding: .55rem .7rem; border: 1px solid var(--line); bo
 .unlock-box textarea { font: .85rem/1.4 ui-monospace, monospace; padding: .6rem .7rem; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); min-height: 5rem; }
 .unlock-box textarea:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 .ok-text { color: var(--ok); }
+.range { border: 1px solid var(--line); border-radius: 8px; padding: .6rem .9rem .8rem; display: grid; gap: .6rem; min-width: 0; }
+.range legend { font-weight: 600; padding: 0 .4rem; }
+.range input[type="date"] { font: inherit; min-height: 2.75rem; padding: .4rem .6rem; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); color-scheme: light dark; }
+.chip { min-height: 2.75rem; }
+.tablist.seen li .small { margin-top: .15rem; }
