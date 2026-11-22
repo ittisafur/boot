@@ -7,6 +7,7 @@ const H = 3600;
 export const STALE_AFTER_S: Record<SyncTag, number> = {
   learnings: 3 * H,
   tabs: 3 * H,
+  history: 36 * H, // daily: History + Bookmarks files of every profile
   browsers: 14 * 24 * H, // copied only while no browser is open
   works: 36 * H,
   media: 7 * 24 * H,

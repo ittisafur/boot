@@ -1,6 +1,6 @@
 /** Shared request/response types for boot-worker, apps/web and the `bak` client. */
 
-export const SYNC_TAGS = ["learnings", "tabs", "browsers", "works", "media"] as const;
+export const SYNC_TAGS = ["learnings", "tabs", "history", "browsers", "works", "media"] as const;
 export type SyncTag = (typeof SYNC_TAGS)[number];
 
 export type SyncSetStatus = {
