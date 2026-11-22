@@ -1,5 +1,5 @@
 import { getHosts, SYNC_TAGS } from "@/lib/boot";
-import { age, bytes, setState, STALE_AFTER_S } from "@/lib/status";
+import { age, bytes, gib, percent, setState, STALE_AFTER_S, usageLevel } from "@/lib/status";
 
 export const dynamic = "force-dynamic";
 
@@ -27,6 +27,17 @@ export default async function Dashboard() {
                   <span className={`pill ${worst}`}>{worst === "ok" ? "all synced" : worst === "failed" ? "needs attention" : "behind"}</span>
                 </div>
                 <p className="muted">Last push {age(h.lastPushTs, nowS)}</p>
+                {h.remote && (() => {
+                  const pct = percent(h.remote.storedBytes, h.remote.budgetBytes);
+                  return (
+                    <div className={`usage ${usageLevel(pct)}`}>
+                      <div className="usage-bar" role="progressbar" aria-label="Remote storage used" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.round(pct))}>
+                        <span style={{ width: `${Math.min(100, pct)}%` }} />
+                      </div>
+                      <p className="small muted">{gib(h.remote.storedBytes)} of {gib(h.remote.budgetBytes)}, measured {age(h.remote.measuredTs, nowS)}</p>
+                    </div>
+                  );
+                })()}
                 <ul className="sets">
                   {SYNC_TAGS.map((t, i) => {
                     const s = h.sets[t];

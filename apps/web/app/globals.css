@@ -63,3 +63,10 @@ input:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 nav form { margin: 0; display: inline; }
 button.link { background: none; border: 0; padding: .25rem 0; color: var(--muted); }
 button.link:hover { color: var(--ink); }
+.usage { margin: .9rem 0 .2rem; }
+.usage-bar { height: .5rem; border-radius: 99px; background: var(--never-bg); overflow: hidden; }
+.usage-bar > span { display: block; height: 100%; background: var(--ok); }
+.usage.warn .usage-bar > span { background: var(--stale); }
+.usage.bad .usage-bar > span { background: var(--failed); }
+.usage p { margin: .3rem 0 0; }
+.usage.bad p { color: var(--failed); }

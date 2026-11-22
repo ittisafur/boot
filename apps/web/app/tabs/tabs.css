@@ -1,0 +1,24 @@
+.tabs-controls { display: grid; gap: .9rem; margin-bottom: 1.25rem; }
+.days { display: flex; gap: .4rem; overflow-x: auto; padding-bottom: .25rem; }
+.days button { white-space: nowrap; min-height: 2.75rem; }
+.days button[aria-pressed="true"], .chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--bg); font-weight: 600; }
+.hour { display: grid; gap: .25rem; }
+.hour input[type="range"] { width: 100%; padding: 0; accent-color: var(--accent); min-height: 2.75rem; }
+.row-ctl { display: flex; gap: .6rem; flex-wrap: wrap; align-items: center; }
+.row-ctl input[type="search"] { flex: 1 1 14rem; min-height: 2.75rem; }
+.row-ctl button, .row-ctl select { min-height: 2.75rem; }
+select { font: inherit; padding: .55rem .7rem; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); }
+.group { margin: 0 0 1.25rem; }
+.group h2 { margin: 1rem 0 .4rem; }
+.group h3 { font-size: .95rem; color: var(--muted); font-weight: 600; margin: .8rem 0 .3rem; }
+.tablist { list-style: none; margin: 0; padding: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+.tablist li { padding: .65rem .9rem; border-top: 1px solid var(--line); min-width: 0; }
+.tablist li:first-child { border-top: 0; }
+.tab-title { font-weight: 600; overflow-wrap: anywhere; }
+.tab-host { color: var(--muted); font-size: .85rem; }
+.tab-link { display: block; color: var(--accent); font-size: .85rem; overflow-wrap: anywhere; word-break: break-all; padding: .2rem 0; }
+.badge { font-size: .7rem; padding: .05rem .45rem; border-radius: 99px; background: var(--stale-bg); color: var(--stale); margin-left: .4rem; vertical-align: middle; }
+.unlock-box { display: grid; gap: .8rem; max-width: 36rem; }
+.unlock-box textarea { font: .85rem/1.4 ui-monospace, monospace; padding: .6rem .7rem; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); min-height: 5rem; }
+.unlock-box textarea:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
+.ok-text { color: var(--ok); }

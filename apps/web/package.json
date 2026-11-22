@@ -8,15 +8,17 @@
     "build": "next build",
     "preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview",
     "typecheck": "tsc --noEmit",
+    "selftest": "node --experimental-strip-types scripts/browse-selftest.mjs",
     "deploy": "opennextjs-cloudflare build && opennextjs-cloudflare deploy"
   },
   "dependencies": {
     "@boot/api-types": "workspace:*",
     "@opennextjs/cloudflare": "1.20.17",
+    "age-encryption": "^0.3.1",
     "next": "15.5.29",
-    "server-only": "0.0.1",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "server-only": "0.0.1"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "4.20260702.1",

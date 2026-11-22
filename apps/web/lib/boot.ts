@@ -137,6 +137,7 @@ function mockHosts(): StoredSyncReport[] {
         media: set(m(60 * 50), 0, 41_000_000_000),
       },
       unpushedRepos: ["~/dotfiles"],
+      remote: { storedBytes: 5_100_000_000, budgetBytes: 6 * 1024 ** 3, measuredTs: m(180) },
     },
     {
       host: "mock-desktop",

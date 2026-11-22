@@ -35,3 +35,21 @@ export function bytes(n?: number): string {
   while (n >= 1000 && i < u.length - 1) (n /= 1000), i++;
   return `${n.toFixed(n < 10 && i ? 1 : 0)} ${u[i]}`;
 }
+
+const GIB = 1024 ** 3;
+
+/** Bytes as GiB, e.g. "2.5 GiB" (binary units, matches how the R2 budget is configured). */
+export function gib(n: number): string {
+  const v = n / GIB;
+  return `${v.toFixed(v < 10 ? 1 : 0).replace(/\.0$/, "")} GiB`;
+}
+
+/** Usage percent, 0 when there is no budget. Not clamped (over budget is > 100). */
+export function percent(used: number, budget: number): number {
+  return budget > 0 ? (used / budget) * 100 : 0;
+}
+
+export type UsageLevel = "ok" | "warn" | "bad";
+export function usageLevel(pct: number): UsageLevel {
+  return pct > 100 ? "bad" : pct > 75 ? "warn" : "ok";
+}
