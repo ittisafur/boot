@@ -42,7 +42,7 @@ export default async function Dashboard() {
                   {SYNC_TAGS.map((t, i) => {
                     const s = h.sets[t];
                     return (
-                      <li key={t} title={`Stale after ${STALE_AFTER_S[t] / 3600} h`}>
+                      <li key={t} title={`Stale after ${STALE_AFTER_S[t] >= 48 * 3600 ? `${STALE_AFTER_S[t] / 86400} d` : `${STALE_AFTER_S[t] / 3600} h`}`}>
                         <span className={`dot ${states[i]}`} aria-hidden />
                         <span className="tag">{t}</span>
                         <span className="muted small">{s?.sizeBytes !== undefined ? bytes(s.sizeBytes) : ""}</span>

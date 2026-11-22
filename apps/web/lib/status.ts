@@ -3,13 +3,13 @@ import type { SyncSetStatus, SyncTag } from "@boot/api-types";
 export type SetState = "ok" | "stale" | "failed" | "never";
 
 const H = 3600;
-/** Max age before a set counts as stale. */
+/** Max age before a set counts as stale. Mirrors the limits in `bak status` (STALE_* in bin/.local/bin/bak). */
 export const STALE_AFTER_S: Record<SyncTag, number> = {
-  learnings: 2 * H,
-  tabs: 2 * H,
-  browsers: 2 * H,
+  learnings: 3 * H,
+  tabs: 3 * H,
+  browsers: 14 * 24 * H, // copied only while no browser is open
   works: 36 * H,
-  media: 36 * H,
+  media: 7 * 24 * H,
 };
 
 export function setState(tag: SyncTag, s: SyncSetStatus | undefined, nowS: number): SetState {
