@@ -11,6 +11,9 @@ export const STALE_AFTER_S: Record<SyncTag, number> = {
   browsers: 14 * 24 * H, // copied only while no browser is open
   works: 36 * H,
   media: 7 * 24 * H,
+  databases: 36 * H, // daily dumps of the running Postgres/MySQL containers
+  downloads: 9 * 24 * H, // weekly
+  home: 9 * 24 * H, // weekly: loose files in ~
 };
 
 export function setState(tag: SyncTag, s: SyncSetStatus | undefined, nowS: number): SetState {
