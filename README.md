@@ -109,7 +109,7 @@ redirects disabled.
 
 Out of scope: a compromised trusted machine (it holds the bearer), and the Cloudflare account itself.
 `curl | sh` trusts TLS and that account, and `bootstrap.sh` is not signed. The Worker's own rate limiter is per
-isolate and best effort; a zone rate-limiting rule fronts the hostname for real enforcement.
+isolate and best effort; a zone rate-limiting rule on the public paths does the real enforcement.
 
 ## Repository layout
 
