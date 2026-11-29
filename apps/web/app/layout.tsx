@@ -8,7 +8,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "boot sync",
-  description: "Private sync status and OTP tools for boot.levantarlabs.com",
+  description: "Private sync status and OTP tools for boot.ittisafur.com",
   robots: { index: false, follow: false },
   appleWebApp: { capable: true, title: "boot", statusBarStyle: "default" },
   icons: { apple: "/apple-touch-icon.png" },

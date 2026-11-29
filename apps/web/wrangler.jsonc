@@ -8,10 +8,14 @@
   "preview_urls": false,
   "assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
   "observability": { "enabled": true },
-  // Not routed yet. When ready, uncomment (login is password + TOTP, no Access needed):
-  "routes": [{ "pattern": "app.boot.levantarlabs.com", "custom_domain": true }],
+  // Login is password + TOTP (no Cloudflare Access needed).
+  "routes": [
+    { "pattern": "app.boot.ittisafur.com", "custom_domain": true },
+    // Previous hostname, kept while the installed PWA moves over; removed after the grace period.
+    { "pattern": "app.boot.levantarlabs.com", "custom_domain": true }
+  ],
   "vars": {
-    "BOOT_API_URL": "https://boot.levantarlabs.com"
+    "BOOT_API_URL": "https://boot.ittisafur.com"
     // "ACCESS_TEAM_DOMAIN": "<team>.cloudflareaccess.com",
     // "ACCESS_AUD": "<application audience tag>"
   }

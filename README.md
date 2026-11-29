@@ -1,6 +1,6 @@
 # boot — one-click bootstrap host
 
-Hono worker for `boot.levantarlabs.com` (deployed). Backed by one R2 bucket (`levantar-boot`).
+Hono worker for `boot.ittisafur.com` (deployed). Backed by one R2 bucket (`boot`).
 
 | Route | Auth | Purpose |
 |---|---|---|
@@ -85,10 +85,10 @@ Codes and seeds are never logged. The age passphrase is still required after dow
 # on a trusted machine (dotfiles repo)
 secrets-export                                   # encrypts ~/.tokens ~/.env ssh key ... and PUTs it
 curl -X PUT -H "Authorization: Bearer $(cat ~/.tokens/.boot)" \
-     --data-binary @~/dotfiles/install/bootstrap.sh https://boot.levantarlabs.com/bootstrap.sh
+     --data-binary @~/dotfiles/install/bootstrap.sh https://boot.ittisafur.com/bootstrap.sh
 
 # on a brand-new Omarchy machine
-curl -fsSL https://boot.levantarlabs.com | sh
+curl -fsSL https://boot.ittisafur.com | sh
 ```
 
 ## Local dev (no Cloudflare account needed)
@@ -102,7 +102,7 @@ node apps/boot-worker/scripts/totp.mjs <BASE32_SEED>   # current code for a seed
 ## Deploying (manual, when you are ready)
 
 ```sh
-wrangler r2 bucket create levantar-boot
+wrangler r2 bucket create boot
 wrangler secret put BOOT_TOKEN            # long random; also store as: token-set boot
 wrangler secret put TOTP_SECRET           # base32 seed (see dotfiles boot-otp-setup)
 wrangler deploy                           # also applies the OtpGuard Durable Object migration

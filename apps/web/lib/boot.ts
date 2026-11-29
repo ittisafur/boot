@@ -5,7 +5,7 @@ import { envVar } from "./env";
 
 export { SYNC_TAGS };
 
-const DEFAULT_URL = "https://boot.levantarlabs.com";
+const DEFAULT_URL = "https://boot.ittisafur.com";
 
 /** What /otp-status returns today (contract types it as Record<string, unknown>). Never contains secrets. */
 export type OtpStatusView = {

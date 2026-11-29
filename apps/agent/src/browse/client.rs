@@ -3,7 +3,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
 use std::time::Duration;
 
-pub const DEFAULT_BOOT_URL: &str = "https://boot.levantarlabs.com";
+pub const DEFAULT_BOOT_URL: &str = "https://boot.ittisafur.com";
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ListItem {
@@ -130,9 +130,9 @@ mod tests {
     fn refuses_other_hosts_without_override() {
         assert!(HttpClient::new("http://127.0.0.1:9", "t", false).is_err());
         assert!(HttpClient::new("https://evil.example.com", "t", false).is_err());
-        assert!(HttpClient::new("https://boot.levantarlabs.com.evil.com", "t", false).is_err());
-        assert!(HttpClient::new("http://boot.levantarlabs.com", "t", false).is_err());
-        assert!(HttpClient::new("https://boot.levantarlabs.com/", "t", false).is_ok());
+        assert!(HttpClient::new("https://boot.ittisafur.com.evil.com", "t", false).is_err());
+        assert!(HttpClient::new("http://boot.ittisafur.com", "t", false).is_err());
+        assert!(HttpClient::new("https://boot.ittisafur.com/", "t", false).is_ok());
         assert!(HttpClient::new("http://127.0.0.1:9", "t", true).is_ok());
     }
 }

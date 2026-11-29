@@ -5,10 +5,14 @@
   "preview_urls": false,
   "compatibility_date": "2025-09-01",
   "r2_buckets": [
-    { "binding": "BUCKET", "bucket_name": "levantar-boot" },
-    { "binding": "BROWSE", "bucket_name": "levantar-browse" }
+    { "binding": "BUCKET", "bucket_name": "boot" },
+    { "binding": "BROWSE", "bucket_name": "boot-browse" }
   ],
-  "routes": [{ "pattern": "boot.levantarlabs.com", "custom_domain": true }],
+  "routes": [
+    { "pattern": "boot.ittisafur.com", "custom_domain": true },
+    // Previous hostname, kept while existing machines move over; removed after the grace period.
+    { "pattern": "boot.levantarlabs.com", "custom_domain": true }
+  ],
   "durable_objects": { "bindings": [{ "name": "OTP_GUARD", "class_name": "OtpGuard" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["OtpGuard"] }],
   // Secrets (never in this file):  wrangler secret put BOOT_TOKEN ; wrangler secret put TOTP_SECRET

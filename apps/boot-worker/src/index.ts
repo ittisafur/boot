@@ -8,7 +8,7 @@ export { clientKey };
 type Env = {
   Bindings: {
     BUCKET: R2Bucket;
-    BROWSE: R2Bucket; // levantar-browse: age-encrypted browse index objects (ciphertext only)
+    BROWSE: R2Bucket; // boot-browse: age-encrypted browse index objects (ciphertext only)
     BOOT_TOKEN: string; // wrangler secret; bearer for every write and for /state
     WEB_PASSWORD_HASH?: string; // wrangler secret; pbkdf2-sha256$<iters>$<saltB64>$<hashB64>. Unset/malformed => /web-login always 401
     WEB_TOKEN?: string; // wrangler secret; scoped bearer for the web UI Worker (WEB_ROUTES only)
@@ -46,7 +46,7 @@ async function tokenOk(header: string | undefined, expected: string | undefined)
 }
 
 // Best-effort per-isolate limiter. Real enforcement: add a Cloudflare WAF rate
-// limiting rule on boot.levantarlabs.com (see README).
+// limiting rule on boot.ittisafur.com (see README).
 const hits = new Map<string, { n: number; reset: number }>();
 function rateLimited(ip: string): boolean {
   const now = Date.now();

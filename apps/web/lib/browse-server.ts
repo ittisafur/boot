@@ -4,7 +4,7 @@ import type { BrowseListResponse, BrowseTabsDoc } from "@boot/api-types";
 import { envVar } from "./env";
 import { lastDays } from "./browse-crypto";
 
-const DEFAULT_URL = "https://boot.levantarlabs.com";
+const DEFAULT_URL = "https://boot.ittisafur.com";
 
 /**
  * DEMO ONLY. Public throwaway age identity used to encrypt mock snapshots when WEB_TOKEN is unset, so the Unlock screen
@@ -98,7 +98,7 @@ function mockDoc(key: string): BrowseTabsDoc | null {
   const t = (browser: string, profile: string, window: number, index: number, title: string, url: string, pinned = false) =>
     ({ browser, profile, window, index, title, url, pinned, lastActiveTs: ts });
   const tabs = [
-    t("chrome", "Default", 0, 0, "Demo: boot sync", "https://app.boot.levantarlabs.com/", true),
+    t("chrome", "Default", 0, 0, "Demo: boot sync", "https://app.boot.ittisafur.com/", true),
     t("chrome", "Default", 0, 1, "Cloudflare Workers docs", "https://developers.cloudflare.com/workers/"),
     t("chrome", "Default", 1, 0, `Demo snapshot for hour ${m[3]}`, `https://example.com/hour/${hour}`),
     t("firefox", "abc123.default-release", 0, 0, "Mozilla Developer Network", "https://developer.mozilla.org/"),

@@ -3,7 +3,7 @@
   "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "boot.levantarlabs.com: one-click installer, OTP-gated secrets Worker and (soon) the sync web UI.",
+  "description": "boot.ittisafur.com: one-click installer, OTP-gated secrets Worker and (soon) the sync web UI.",
   "packageManager": "pnpm@12.18.0",
   "scripts": {
     "dev": "pnpm --filter boot-worker dev",
