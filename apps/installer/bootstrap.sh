@@ -1,15 +1,15 @@
 #!/bin/sh
 # Stage 0 — one-click entry for a brand-new Omarchy machine.
 #
-#   curl -fsSL https://boot.levantarlabs.com | sh
+#   curl -fsSL https://boot.ittisafur.com | sh
 #
 # Asks for: the sudo password, an authenticator code, then the secrets-bundle passphrase (via /dev/tty,
-# so piping this script into sh is fine). Then: restores ~/.tokens, ~/.env and SSH
-# key, clones the private dotfiles repo using the GitHub token from the bundle
-# (never placed in a URL), runs FORCE=1 ./install/main.sh and ./install/test.sh.
+# so piping this script into sh is fine). Then: restores ~/.tokens, ~/.env, SSH keys and the
+# private overlay (~/.config/dotfiles/private), clones the dotfiles repo using the GitHub token
+# from the bundle (never placed in a URL), runs FORCE=1 ./install/main.sh and ./install/test.sh.
 #
 # Env overrides (mostly for tests):
-#   BOOT_URL=https://boot.levantarlabs.com   where the secrets bundle lives
+#   BOOT_URL=https://boot.ittisafur.com   where the secrets bundle lives
 #   DOTFILES_REPO=https://github.com/ittisafur/dotfiles-arch.git
 #   DOTFILES_DIR=$HOME/dotfiles
 #   BOOTSTRAP_SKIP="pkgs import gh clone run"   any of these steps, space separated
@@ -20,13 +20,13 @@
 #                                               /dev/tty prompt (age batchpass plugin, else a python3 pty); 3 tries and the
 #                                               60 s deadline logic unchanged. Unset: normal prompt.
 #
-# Manual by nature afterwards: gcloud auth login (x3), bw login / op signin,
+# Manual by nature afterwards: gcloud auth login (once per account), bw login / op signin,
 # one re-login for the docker group.
 
 set -eu
 umask 077
 
-BOOT_URL=${BOOT_URL:-https://boot.levantarlabs.com}
+BOOT_URL=${BOOT_URL:-https://boot.ittisafur.com}
 BOOT_PASSPHRASE_DEADLINE=${BOOT_PASSPHRASE_DEADLINE:-60}  # seconds to enter the passphrase after an accepted code
 CODE_AT=
 DOTFILES_REPO=${DOTFILES_REPO:-https://github.com/ittisafur/dotfiles-arch.git}
@@ -110,7 +110,7 @@ bearer_url_ok() { # $1 url
     *) _h=$_a ;;
   esac
   _h=$(printf '%s' "$_h" | tr 'A-Z' 'a-z')
-  _allow=boot.levantarlabs.com
+  _allow=boot.ittisafur.com
   [ "$_h" = "$_allow" ] && return 0
   [ -n "${BOOT_ALLOW_BEARER_HOST:-}" ] && [ "$_h" = "$(printf '%s' "$BOOT_ALLOW_BEARER_HOST" | tr 'A-Z' 'a-z')" ] && return 0
   return 1
@@ -173,6 +173,7 @@ bundle_path_ok() { # $1 member name
     .tokens|.tokens/*|.env|.pgpass|.my.cnf|.cloudflared|.cloudflared/*) return 0 ;;
     .ssh|.ssh/config|.ssh/known_hosts|.ssh/authorized_keys|.ssh/google_compute_engine|.ssh/google_compute_engine.pub) return 0 ;;
     .ssh/id_*|.ssh/*.pem) return 0 ;;
+    .config/dotfiles/private|.config/dotfiles/private/*) return 0 ;;   # private overlay: any depth
   esac
   return 1
 }
@@ -230,7 +231,7 @@ fetch_bundle() { # $1 url, $2 dest
   _url=$1; _out=$2; _tok="$HOME/.tokens/.boot"; _try=0; _bearer=0; _kind=; CODE_AT=
   if [ -s "$_tok" ] && [ -r "$_tok" ]; then
     if bearer_url_ok "$_url"; then _bearer=1
-    else warn "not sending the saved bearer to this URL (only https://boot.levantarlabs.com); using an authenticator code"; fi
+    else warn "not sending the saved bearer to this URL (only https://boot.ittisafur.com); using an authenticator code"; fi
   fi
   while :; do
     if [ "$_bearer" -eq 1 ]; then
@@ -287,9 +288,9 @@ import_secrets() {
     _n=${_n%/}
     bundle_path_ok "$_n" || die "refusing unexpected path in bundle: $_n"
   done <"$TMPD/names"
-  # Never extract through a symlink: a pre-existing ~/.tokens, ~/.ssh or ~/.cloudflared link (or a link at
-  # a member's own path) would redirect the writes, and the chmods below, to wherever it points.
-  for _d in .tokens .ssh .cloudflared; do
+  # Never extract through a symlink: a pre-existing ~/.tokens, ~/.ssh, ~/.cloudflared or overlay dir link (or a
+  # link at a member's own path) would redirect the writes, and the chmods below, to wherever it points.
+  for _d in .tokens .ssh .cloudflared .config/dotfiles .config/dotfiles/private; do
     [ ! -L "$HOME/$_d" ] || die "refusing to restore: ~/$_d is a symlink (nothing was extracted)"
   done
   while IFS= read -r _m; do
@@ -305,6 +306,9 @@ import_secrets() {
   for _d in .env .pgpass .my.cnf; do
     if [ -f "$HOME/$_d" ] && [ ! -L "$HOME/$_d" ]; then chmod 600 "$HOME/$_d"; fi
   done
+  # Private overlay: dirs 700, files lose every group/other bit (an executable in private/bin stays 700).
+  _pv="$HOME/.config/dotfiles/private"
+  if [ -d "$_pv" ] && [ ! -L "$_pv" ]; then find -P "$_pv" -type d -exec chmod 700 {} +; find -P "$_pv" -type f -exec chmod go= {} +; fi
   log "restored $(grep -vc '/$' "$TMPD/names") files (names not shown; values never printed)"
 }
 
@@ -350,4 +354,4 @@ if skip run; then log "skip: run"; else
   ./install/test.sh || warn "test.sh reported failures"
 fi
 
-log "stage 0 done. Manual: gcloud auth login (x3), bw login / op signin, re-login for docker group."
+log "stage 0 done. Manual: gcloud auth login (once per account), bw login / op signin, re-login for docker group."
