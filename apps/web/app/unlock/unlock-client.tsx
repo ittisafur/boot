@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { clearIdentity, loadIdentity, saveIdentity } from "@/lib/browse-client";
 import "../tabs/tabs.css";
 
-export function UnlockClient() {
+export function UnlockClient({ demoIdentity }: { demoIdentity: string | null }) {
   const [state, setState] = useState<"loading" | "locked" | "unlocked">("loading");
   const [value, setValue] = useState("");
   const [msg, setMsg] = useState<{ bad: boolean; text: string } | null>(null);
@@ -48,6 +48,7 @@ export function UnlockClient() {
       <textarea id="identity" value={value} onChange={(e) => setValue(e.target.value)} autoComplete="off" autoCapitalize="off" spellCheck={false} required />
       <div className="row-ctl">
         <button type="submit" className="primary" disabled={!value.trim()}>Unlock</button>
+        {demoIdentity && <button type="button" onClick={() => setValue(demoIdentity)}>Use the demo identity</button>}
       </div>
       {msg && <p role="alert" className={msg.bad ? "small bad-text" : "small muted"}>{msg.text}</p>}
     </form>

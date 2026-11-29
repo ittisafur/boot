@@ -168,9 +168,10 @@ curl -H "X-Boot-OTP: $(node scripts/totp.mjs $SEED)" http://127.0.0.1:8787/secre
 ```
 
 Web UI in mock mode: `pnpm --filter boot-web dev`, open http://localhost:3000 and sign in with any password and the
-code `000000`. The data is labelled mock data. To try the in-browser decryption, paste `DEMO_IDENTITY` from
-[`apps/web/lib/browse-server.ts`](apps/web/lib/browse-server.ts) on the Unlock page (a public throwaway key that
-protects nothing), then open Tabs.
+code `000000`. The data is labelled mock data. To try the in-browser decryption, use the demo identity shown on the
+Unlock page (a throwaway key the dev server generates on first use, see
+[`apps/web/lib/browse-server.ts`](apps/web/lib/browse-server.ts); it protects nothing and changes on every restart),
+then open Tabs.
 
 Agent: `cd apps/agent && cargo run -- tabs-json --stage <dir>` prints the tabs found under a copy of the browser
 profile directories (`<dir>/.config/google-chrome/...`, `<dir>/.mozilla/firefox/...`), with no network access.

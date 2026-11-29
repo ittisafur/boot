@@ -1,5 +1,5 @@
 import "server-only";
-import { Encrypter, identityToRecipient } from "age-encryption";
+import { Encrypter, generateX25519Identity, identityToRecipient } from "age-encryption";
 import type { BrowseListResponse, BrowseTabsDoc } from "@boot/api-types";
 import { envVar } from "./env";
 import { lastDays } from "./browse-crypto";
@@ -7,10 +7,14 @@ import { lastDays } from "./browse-crypto";
 const DEFAULT_URL = "https://boot.ittisafur.com";
 
 /**
- * DEMO ONLY. Public throwaway age identity used to encrypt mock snapshots when WEB_TOKEN is unset, so the Unlock screen
- * can be tried end to end without a worker. It protects nothing; never use it for real data.
+ * DEMO ONLY (mock mode, WEB_TOKEN unset). A throwaway age identity generated on first use and kept for the life of the
+ * server process, so the Unlock page can show it and the mock snapshots can be decrypted end to end without a worker.
+ * It is never written anywhere, changes on every restart and protects nothing. X25519 because the Unlock form accepts
+ * only `AGE-SECRET-KEY-1...` identities. The promise is cached on globalThis, not in a module variable: `next dev`
+ * loads a separate copy of this module for the page and for the API route, which would otherwise get different keys.
  */
-export const DEMO_IDENTITY = "AGE-SECRET-KEY-1558XKLLFLL093ZGDH9A7XF89J690J02QRSHLYJ0ST274JKFT9GFS4J7U0W";
+const demo = globalThis as typeof globalThis & { __bootDemoIdentity?: Promise<string> };
+export const demoIdentity = (): Promise<string> => (demo.__bootDemoIdentity ??= generateX25519Identity());
 
 const cfg = () => ({ base: (envVar("BOOT_API_URL") ?? DEFAULT_URL).replace(/\/+$/, ""), token: envVar("WEB_TOKEN") });
 export const isMockBrowse = () => !cfg().token;
@@ -40,7 +44,7 @@ export async function getBrowseBlob(key: string, range: string | null): Promise<
     const doc = mockDoc(key);
     if (!doc) return new Response("not found", { status: 404, headers: noStore() });
     const enc = new Encrypter();
-    enc.addRecipient(await identityToRecipient(DEMO_IDENTITY));
+    enc.addRecipient(await identityToRecipient(await demoIdentity()));
     const body = await enc.encrypt(JSON.stringify(doc));
     return new Response(body as BodyInit, { headers: { ...noStore(), "Content-Type": "application/octet-stream" } });
   }

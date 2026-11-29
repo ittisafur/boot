@@ -21,6 +21,9 @@ select { font: inherit; padding: .55rem .7rem; border: 1px solid var(--line); bo
 .unlock-box { display: grid; gap: .8rem; max-width: 36rem; }
 .unlock-box textarea { font: .85rem/1.4 ui-monospace, monospace; padding: .6rem .7rem; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); min-height: 5rem; }
 .unlock-box textarea:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
+.demo-box { max-width: 36rem; margin: 1rem 0; }
+.demo-box p { margin: 0 0 .5rem; }
+.demo-identity { display: block; font: .85rem/1.4 ui-monospace, monospace; overflow-wrap: anywhere; user-select: all; }
 .ok-text { color: var(--ok); }
 .range { border: 1px solid var(--line); border-radius: 8px; padding: .6rem .9rem .8rem; display: grid; gap: .6rem; min-width: 0; }
 .range legend { font-weight: 600; padding: 0 .4rem; }

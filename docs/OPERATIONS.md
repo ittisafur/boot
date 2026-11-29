@@ -149,9 +149,10 @@ offline page, icons); the `/api/browse` route handlers check it again, because r
 handlers are reachable directly.
 
 Mock mode: with `WEB_TOKEN` unset, the web UI shows clearly labelled made-up hosts, OTP numbers and tab snapshots.
-The snapshots are encrypted to a public throwaway demo identity (`DEMO_IDENTITY` in
-[`apps/web/lib/browse-server.ts`](../apps/web/lib/browse-server.ts)), so the unlock and decrypt path can be tried end to
-end. The mock login (any password, code `000000`) exists only outside production.
+The snapshots are encrypted to a throwaway demo identity that the server generates on first use and keeps in memory
+for the life of the process (`demoIdentity()` in [`apps/web/lib/browse-server.ts`](../apps/web/lib/browse-server.ts));
+the Unlock page shows it only in mock mode, so the unlock and decrypt path can be tried end to end. No key is stored
+in the repo. The mock login (any password, code `000000`) exists only outside production.
 
 ## Sync status
 
