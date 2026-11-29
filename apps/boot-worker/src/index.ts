@@ -257,7 +257,9 @@ export class OtpGuard extends DurableObject<Record<string, never>> {
 // (every write, /state/*, unknown paths, any other method) needs the bearer.
 // Hono serves HEAD through the GET handlers, so HEAD must follow the same rule.
 const PUBLIC_PATHS = new Set(["/", "/bootstrap.sh"]);
-const WEB_ROUTES = new Set(["GET /sync/hosts", "GET /otp-status", "POST /otp-unlock", "POST /web-login"]);
+// Deliberately NOT here: POST /otp-unlock. Clearing the OTP locks removes the brute-force cap in front of
+// /secrets.age, so only the full bearer (a trusted machine) may do it; a leaked WEB_TOKEN must not be able to.
+const WEB_ROUTES = new Set(["GET /sync/hosts", "GET /otp-status", "POST /web-login"]);
 
 app.use("*", async (c, next) => {
   const isRead = c.req.method === "GET" || c.req.method === "HEAD";

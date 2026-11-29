@@ -77,9 +77,10 @@ decrypts every snapshot it shows (long ranges are sampled to at most 240), and k
 snapshot times.
 
 **Scoped web token.** The web Worker never holds the full bearer. Its `WEB_TOKEN` works only for `GET /sync/hosts`,
-`GET /otp-status`, `POST /otp-unlock`, `POST /web-login` and `GET` on `/browse`. It never works for the bundle,
-per-machine state, backup codes, publishing or browse writes. The local suite asserts the denial on every write route
-and on state.
+`GET /otp-status`, `POST /web-login` and `GET` on `/browse`. It never works for the bundle, per-machine state,
+backup codes, publishing, browse writes or `POST /otp-unlock`: clearing the OTP locks lifts the brute-force cap in
+front of the bundle, so only the full bearer on a trusted machine can do it. The local suite asserts the denial on
+every write route, on state and on the unlock.
 
 **Fail closed.** Each missing or invalid setting disables its feature instead of opening it:
 - A missing or short `TOTP_SECRET` (under 80 bits) rejects every code. An empty backup-code table means no phrase
@@ -102,8 +103,8 @@ redirects disabled.
 | `secrets.age` | attack the age passphrase offline (scrypt) | read anything in it without the passphrase |
 | the TOTP seed | download the bundle (see the row above) | skip the passphrase |
 | read access to the R2 buckets | the bundle (see above); plaintext sync reports (hostnames, backup times and sizes, paths of repos with unpushed commits) and per-machine state; browse key names and sizes | decrypt tabs or history: the uploading PCs hold only the public recipient, and no server holds the identity |
-| `WEB_TOKEN` | read sync reports and OTP counters; list and download browse ciphertext; call `/otp-unlock` repeatedly and choose `X-Web-Client-IP` on `/web-login`, which together lift the lockout's cap on code guessing (the zone rate limit and the passphrase remain) | download the bundle without a code, read state, write or delete any stored object, change backup codes, publish a script, decrypt browse data |
-| a web session cookie (12 h) | part of what `WEB_TOKEN` exposes, through the UI, including the OTP unlock button | decrypt browse data without the identity on that device |
+| `WEB_TOKEN` | read sync reports and OTP counters; list and download browse ciphertext; choose `X-Web-Client-IP` on `/web-login`, which sidesteps the per-client lockout there (the global caps of 20 failures an hour and 100 a day still hold) | clear the OTP locks, download the bundle without a code, read state, write or delete any stored object, change backup codes, publish a script, decrypt browse data |
+| a web session cookie (12 h) | part of what `WEB_TOKEN` exposes, through the UI | clear the OTP locks; decrypt browse data without the identity on that device |
 | `BOOT_TOKEN`, or write access to bucket `boot` | replace `bootstrap.sh`, which the next new machine pipes into `sh` (and so see the passphrase typed there); with the token, also download the bundle without a code, read state and delete browse data | decrypt the bundle or browse data offline, or forge a bundle that my passphrase opens |
 | an unlocked phone browser | decrypt every tab and history snapshot (the identity stays in IndexedDB until "Forget identity") | download the bundle without a code |
 

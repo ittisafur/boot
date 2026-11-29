@@ -103,15 +103,6 @@ export async function webLogin(password: string, code: string, ip: string): Prom
   }
 }
 
-export async function unlockOtp(): Promise<{ ok: boolean; message: string }> {
-  if (!config().token) return { ok: true, message: "Mock mode: nothing was unlocked." };
-  try {
-    const r = await call<{ ok: boolean; cleared?: unknown }>("/otp-unlock", { method: "POST" });
-    return { ok: r.ok === true, message: r.ok ? "Locks cleared." : "The worker refused the unlock." };
-  } catch (e) {
-    return { ok: false, message: (e as Error).message };
-  }
-}
 
 // ---- mock data (dev only; shown with a visible banner) ----------------------
 

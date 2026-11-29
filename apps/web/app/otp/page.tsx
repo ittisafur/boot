@@ -1,5 +1,4 @@
 import { getOtpStatus } from "@/lib/boot";
-import { UnlockForm } from "./unlock-form";
 
 export const dynamic = "force-dynamic";
 
@@ -39,7 +38,10 @@ export default async function OtpPage() {
                 </dd>
               </div>
             </dl>
-            <UnlockForm locked={locked} />
+            <p className="muted small">
+              {locked ? "Codes are locked. " : ""}Clearing locks needs the full bearer, so it is done from a trusted machine
+              (<code>boot-otp-unlock</code>), never from this page: a leaked web token must not be able to lift the brute-force cap.
+            </p>
           </>
         );
       })()}

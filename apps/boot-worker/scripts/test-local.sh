@@ -299,6 +299,7 @@ check "web token: PUT bootstrap.sh denied" 401 "$(code -X PUT -H "Authorization:
 check "web token: PUT backup codes denied" 401 "$(code -X PUT -H "Authorization: Bearer $WT" --data-binary '{}' "$URL/otp-backup-codes")"
 check "web token: POST sync/status denied" 401 "$(code -X POST -H "Authorization: Bearer $WT" --data-binary '{}' "$URL/sync/status")"
 check "web token: GET /state denied" 401 "$(code -H "Authorization: Bearer $WT" "$URL/state/m/k")"
+check "web token: POST /otp-unlock denied" 401 "$(code -X POST -H "Authorization: Bearer $WT" "$URL/otp-unlock")"
 check "full token still works" 200 "$(code -H "Authorization: Bearer $TEST_TOKEN" "$URL/sync/hosts")"
 stop_server
 

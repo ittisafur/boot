@@ -27,7 +27,8 @@ holds only age ciphertext (`tabs/...`, `history/...`).
 | `GET/HEAD /secrets.age` | bearer **or** `X-Boot-OTP: <6-digit code or backup phrase>` | the age-encrypted secrets bundle |
 | `PUT /secrets.age` (≤5 MB), `PUT /bootstrap.sh` (≤512 KB) | `Authorization: Bearer $BOOT_TOKEN` | publish from a trusted machine |
 | `PUT /otp-backup-codes` (JSON ≤8 KB) | bearer | replace all single-use backup phrase hashes |
-| `GET /otp-status`, `POST /otp-unlock` | bearer or `WEB_TOKEN` | OTP diagnostics and lockout recovery |
+| `GET /otp-status` | bearer or `WEB_TOKEN` | OTP diagnostics |
+| `POST /otp-unlock` | bearer only | lockout recovery (deliberately not in the `WEB_TOKEN` scope) |
 | `GET/PUT /state/:machine/:key` (JSON ≤64 KB, names `[A-Za-z0-9._-]{1,64}`) | bearer | small per-machine state |
 | `POST /sync/status` (JSON ≤64 KB) | bearer | backup status report from a machine |
 | `GET /sync/hosts` | bearer or `WEB_TOKEN` | latest report of each host (max 100) |
@@ -92,13 +93,14 @@ Lockout:
 - The lock only affects the code path; the bearer always works, so recovery from a lockout or a lost phone is: use the
   bearer from a trusted machine (or reset the seed with `wrangler secret put TOTP_SECRET`).
 
-Diagnostics (bearer or `WEB_TOKEN`; never expose the seed, codes or client keys):
-- `GET /otp-status` returns `seedSet`, `seedBytes`, `seedValid`, `serverTimeIso`, `serverUnixSeconds`, `currentStep`,
+Diagnostics (never expose the seed, codes or client keys):
+- `GET /otp-status` (bearer or `WEB_TOKEN`) returns `seedSet`, `seedBytes`, `seedValid`, `serverTimeIso`, `serverUnixSeconds`, `currentStep`,
   `windowSteps` (`[-1,0]`), `lastAcceptedStep`, `globalFailsLastHour`, `globalFailsLast24h`, `globalLockedUntilIso`, `lockedClientCount`,
   `trackedClientCount`, `backupCodesTotal`, `backupCodesRemaining` (numbers only). Use it to check clock skew, seed length and lock state.
-- `POST /otp-unlock` clears all failure rows, client locks and the global lock (the last accepted step is kept, so
-  replay protection stays) and returns `{ok:true, cleared:{...}}`. This is the recovery for self-lockout. The web UI's
-  OTP page calls it behind a signed-in session.
+- `POST /otp-unlock` (full bearer only) clears all failure rows, client locks and the global lock (the last accepted step is kept, so
+  replay protection stays) and returns `{ok:true, cleared:{...}}`. This is the recovery for self-lockout, run from a trusted
+  machine (`boot-otp-unlock` in the dotfiles). It is not in the `WEB_TOKEN` scope and the web UI cannot call it: lifting
+  the locks removes the brute-force cap in front of `/secrets.age`, so a leaked web token must not be able to.
 
 ### Backup phrases (single-use alternative to the code)
 
@@ -143,8 +145,8 @@ The web Worker (`boot-web`) turns a successful login into a session cookie: `boo
 expiry, signed with `SESSION_SECRET` (at least 16 chars), 12 h lifetime, `HttpOnly`, `SameSite=Strict`, `Secure` in
 production. If `SESSION_SECRET` is missing in production no session can be created or verified, so nobody gets in.
 The middleware checks the session on every path except `/login` and the PWA shell files (manifest, service worker,
-offline page, icons); the `/api/browse` route handlers and the OTP unlock server action
-check it again, because route handlers and server actions are reachable directly.
+offline page, icons); the `/api/browse` route handlers check it again, because route
+handlers are reachable directly.
 
 Mock mode: with `WEB_TOKEN` unset, the web UI shows clearly labelled made-up hosts, OTP numbers and tab snapshots.
 The snapshots are encrypted to a public throwaway demo identity (`DEMO_IDENTITY` in
