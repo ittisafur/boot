@@ -3,6 +3,7 @@ name = "boot-agent"
 version = "0.1.0"
 edition = "2021"
 description = "PC-side agent for boot: tab extraction, age-encrypted browse index upload (later: telemetry, tray)"
+license = "MIT"
 publish = false
 
 [[bin]]
