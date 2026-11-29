@@ -1,5 +1,5 @@
 import "server-only";
-import type { StoredSyncReport, SyncHostsResponse, SyncTag } from "@boot/api-types";
+import type { StoredSyncReport, SyncHostsResponse, SyncTag, WebLoginRequest } from "@boot/api-types";
 import { SYNC_TAGS } from "@boot/api-types";
 import { envVar } from "./env";
 
@@ -75,9 +75,6 @@ export async function getOtpStatus(): Promise<Result<OtpStatusView>> {
     return { ok: false, error: (e as Error).message };
   }
 }
-
-/** Local until @boot/api-types exports WebLoginRequest / WebLoginResponse. */
-type WebLoginRequest = { password: string; code: string };
 
 /** Mock login exists only outside production and only when no token is configured. */
 export function isMockLogin(): boolean {

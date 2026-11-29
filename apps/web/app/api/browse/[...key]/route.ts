@@ -11,6 +11,6 @@ export async function GET(req: Request, ctx: { params: Promise<{ key: string[] }
   }
   const { key: parts } = await ctx.params;
   const key = parts.join("/");
-  if (!isValidKey(key) || !key.startsWith("tabs/")) return new Response("bad key", { status: 400, headers: { "Cache-Control": "no-store" } });
+  if (!isValidKey(key) || !(key.startsWith("tabs/") || key.startsWith("history/"))) return new Response("bad key", { status: 400, headers: { "Cache-Control": "no-store" } });
   return getBrowseBlob(key, req.headers.get("range"));
 }

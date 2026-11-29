@@ -10,6 +10,6 @@
     "dev": "pnpm --filter boot-worker dev",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
-    "deploy": "pnpm --filter boot-worker deploy"
+    "deploy": "pnpm --filter boot-worker run deploy"
   }
 }
