@@ -1,27 +1,62 @@
-# boot — one-click bootstrap host
+# boot: operations and protocol reference
 
-Hono worker for `boot.ittisafur.com` (deployed). Backed by one R2 bucket (`boot`).
+The detailed reference for the two Workers in this repo: every route, the authenticator-code (TOTP) gate in front of
+the secrets bundle, the lockout maths, backup phrases, diagnostics, the web login, the encrypted browse store and how
+to deploy. For the overview, architecture and threat model see the [top-level README](../README.md).
+
+## Hosts and storage
+
+| Worker | Hostname | Bindings |
+|---|---|---|
+| `boot` ([`apps/boot-worker`](../apps/boot-worker/src/index.ts), Hono) | `boot.ittisafur.com` | R2 `boot` (`BUCKET`), R2 `boot-browse` (`BROWSE`), Durable Object `OtpGuard` (`OTP_GUARD`) |
+| `boot-web` ([`apps/web`](../apps/web), Next.js on OpenNext) | `app.boot.ittisafur.com` | static assets; calls `boot` over HTTPS with `WEB_TOKEN` |
+
+The previous hostnames `boot.levantarlabs.com` and `app.boot.levantarlabs.com` are attached as second custom-domain
+routes while existing machines and the installed PWA move over; they are removed after the grace period.
+`workers_dev` and preview URLs are off for both Workers, so the custom domains are the only entry points.
+
+R2 `boot` holds `bootstrap.sh`, `secrets.age`, `state/<machine>/<key>.json` and `sync/<host>.json`. R2 `boot-browse`
+holds only age ciphertext (`tabs/...`, `history/...`).
+
+## Routes (`boot` Worker)
 
 | Route | Auth | Purpose |
 |---|---|---|
-| `GET /`, `GET /bootstrap.sh` | public, rate-limited | the stage-0 installer (`apps/installer/bootstrap.sh`, synced from `~/dotfiles/install/bootstrap.sh`; no secrets) |
+| `GET /`, `GET /bootstrap.sh` | public, rate-limited | the stage-0 installer ([`apps/installer/bootstrap.sh`](../apps/installer/bootstrap.sh), mirrored from the dotfiles repo; no secrets) |
 | `GET/HEAD /secrets.age` | bearer **or** `X-Boot-OTP: <6-digit code or backup phrase>` | the age-encrypted secrets bundle |
 | `PUT /secrets.age` (≤5 MB), `PUT /bootstrap.sh` (≤512 KB) | `Authorization: Bearer $BOOT_TOKEN` | publish from a trusted machine |
 | `PUT /otp-backup-codes` (JSON ≤8 KB) | bearer | replace all single-use backup phrase hashes |
+| `GET /otp-status`, `POST /otp-unlock` | bearer or `WEB_TOKEN` | OTP diagnostics and lockout recovery |
 | `GET/PUT /state/:machine/:key` (JSON ≤64 KB, names `[A-Za-z0-9._-]{1,64}`) | bearer | small per-machine state |
+| `POST /sync/status` (JSON ≤64 KB) | bearer | backup status report from a machine |
+| `GET /sync/hosts` | bearer or `WEB_TOKEN` | latest report of each host (max 100) |
+| `POST /web-login` (JSON ≤4 KB) | bearer or `WEB_TOKEN` | password + TOTP check for the web UI |
+| `GET /browse?prefix=&limit=&cursor=`, `GET /browse/<key>` (Range) | bearer or `WEB_TOKEN` | list and read browse ciphertext |
+| `PUT /browse/<key>` (≤16 MiB), `DELETE /browse/<key>` | bearer | write and delete browse ciphertext |
+
+Auth is default-deny: only `GET`/`HEAD` of `/` and `/bootstrap.sh` are public, and `/secrets.age` has its own gate.
+Every other method and path, unknown ones included, needs a bearer before routing (401 otherwise). Hono serves `HEAD`
+through the `GET` handlers, so `HEAD` follows the same rule. The bearer check hashes both sides with SHA-256 and
+compares in constant time, so the token length does not leak; a configured token shorter than 16 characters never
+matches. `WEB_TOKEN` is accepted only for the routes marked above, and for `/browse` only with `GET` (never `HEAD`,
+`PUT`, `DELETE` or `POST`).
 
 ### Authenticator code (2FA) for the bundle
 
 `/secrets.age` needs either the bearer (trusted machines) or a current TOTP code (RFC 6238, SHA-1, 30 s, 6 digits,
 only the current and the previous step) in the `X-Boot-OTP` header. The seed is the base32 worker secret `TOTP_SECRET`
-(`wrangler secret put TOTP_SECRET`); if it is unset or too short the code path always rejects.
+(`wrangler secret put TOTP_SECRET`); if it is unset or shorter than 10 bytes (80 bits) the code path always rejects.
 
 Freshness window: a code is accepted only if it is from the server's current 30 s step or the one before, so it is at
 most 60 s old (and never newer than the server's clock). A code from a future step is rejected: the server clock is
 the authority, so a phone that runs ahead is refused instead of widening the window. Why: the old +-1 window let a
 code be up to ~90 s old and valid 30 s early, which only helped an attacker. Consequence: the phone clock must be
 within about 30 s of the server's (a phone that is behind by more than 30 s is rejected too). Server time is visible
-via `GET /otp-status` (`serverTimeIso`, bearer) and the `Date` header of any response.
+via `GET /otp-status` (`serverTimeIso`) and the `Date` header of any response; the installer warns when the local
+clock differs from that header by more than 20 s.
+
+Both candidate steps are compared without an early exit. Replay protection: the guard stores the last accepted step,
+and a code is only accepted for a step strictly greater than it, so each 30 s step opens the bundle at most once.
 
 | Response | Meaning |
 |---|---|
@@ -30,31 +65,39 @@ via `GET /otp-status` (`serverTimeIso`, bearer) and the `Date` header of any res
 | 429 `locked` + `Retry-After` | 5 failed codes from one client (IPv4 address or IPv6 /64) within an hour, or the global caps (20 failed codes/hour, 100/24 h across all clients): the client, or the whole code path, is locked until the window clears |
 | 200 | the bundle |
 
-State (last accepted step, failure counters, locks) lives in one global SQLite Durable Object, `OtpGuard`
-(binding `OTP_GUARD`).
+State (last accepted step, failure counters, locks, backup phrase hashes) lives in one global SQLite Durable Object,
+`OtpGuard` (binding `OTP_GUARD`, `idFromName("global")`).
 
 Lockout:
-- Per client key (`CF-Connecting-IP`, normalised): IPv4 is the full address, IPv6 is its /64 prefix (so rotating
-  addresses inside one /64 does not reset the counter), IPv4-mapped IPv6 is the IPv4, unparseable or missing is `local`.
-  5 failed codes per rolling hour lock that key for the rest of the hour. A valid code from another client still works.
-- Global backstop across all clients: 20 failed codes per rolling hour lock the code path for everyone for the rest of
-  that hour; 100 per rolling 24 h lock it until the 24 h window clears (`Retry-After` capped at 24 h).
-- Why: this bounds a brute force to ~100 guesses/day. With ~1e6 codes and 2 valid per window that is ~0.03% per day,
-  and the downloaded bundle still needs the age passphrase.
+- Per client key (`CF-Connecting-IP`, normalised by `clientKey()` in
+  [`packages/otp/src/clientkey.ts`](../packages/otp/src/clientkey.ts)): IPv4 is the full address, IPv6 is its /64
+  prefix (so rotating addresses inside one /64 does not reset the counter), IPv4-mapped IPv6 is the IPv4, unparseable
+  or missing is `local`. 5 failed codes per rolling hour lock that key for an hour. A valid code from another client
+  still works.
+- Global backstop across all clients: 20 failed codes per rolling hour lock the code path for everyone for an hour;
+  100 per rolling 24 h lock it until the 24 h window clears (`Retry-After` capped at 24 h).
+- Why: this bounds a brute force to ~100 guesses/day. With 10^6 codes and at most 2 valid at any moment that is
+  ~0.02% per day, and the downloaded bundle still needs the age passphrase.
 - Trade-off: a distributed attacker (many /64s) can trip the global caps and lock new-machine installs until the
   window clears. Trusted machines are unaffected because they use the bearer.
+- Concurrency: the lock check, the verification and the failure accounting run inside
+  `ctx.blockConcurrencyWhile`. Hashing awaits a non-storage promise, which does not hold the Durable Object's input
+  gate, so without it a burst of parallel guesses could all pass the lock check before any failure was recorded.
+  `test-local.sh` fires 40 parallel wrong guesses from one client and expects at most 5 answers of 401, the rest 429.
 - Per-client rows older than an hour and global rows older than 24 h are pruned; at most 5000 client keys are tracked
   (oldest evicted).
 - A replayed or already-used time-step counts as a failure. `HEAD /secrets.age` consumes a code like GET does.
+- `POST /web-login` uses the same guard and the same counters, so failed web logins count toward the same caps.
 - The lock only affects the code path; the bearer always works, so recovery from a lockout or a lost phone is: use the
   bearer from a trusted machine (or reset the seed with `wrangler secret put TOTP_SECRET`).
 
-Diagnostics (bearer only, never expose the seed, codes or client keys):
+Diagnostics (bearer or `WEB_TOKEN`; never expose the seed, codes or client keys):
 - `GET /otp-status` returns `seedSet`, `seedBytes`, `seedValid`, `serverTimeIso`, `serverUnixSeconds`, `currentStep`,
   `windowSteps` (`[-1,0]`), `lastAcceptedStep`, `globalFailsLastHour`, `globalFailsLast24h`, `globalLockedUntilIso`, `lockedClientCount`,
   `trackedClientCount`, `backupCodesTotal`, `backupCodesRemaining` (numbers only). Use it to check clock skew, seed length and lock state.
 - `POST /otp-unlock` clears all failure rows, client locks and the global lock (the last accepted step is kept, so
-  replay protection stays) and returns `{ok:true, cleared:{...}}`. This is the recovery for self-lockout.
+  replay protection stays) and returns `{ok:true, cleared:{...}}`. This is the recovery for self-lockout. The web UI's
+  OTP page calls it behind a signed-in session.
 
 ### Backup phrases (single-use alternative to the code)
 
@@ -75,38 +118,137 @@ phrases are never stored or logged: setup sends hashes, and a presented phrase i
 `PUT /otp-backup-codes` (bearer, body max 8 KB, `GET` not allowed) with
 `{"codes":[{"salt":"<32 lower-hex>","hash":"<64 lower-hex>"}, ...]}` (0 to 20 entries) replaces ALL rows and clears used
 flags; returns `{ok:true,count:N}` (400 on any malformed body). `POST /otp-unlock` never restores used codes.
-`scripts/backup-hash.mjs` computes hashes the same way.
+[`apps/boot-worker/scripts/backup-hash.mjs`](../apps/boot-worker/scripts/backup-hash.mjs) computes hashes the same way
+(`json <phrase>...` prints a ready request body with random salts).
 
 Codes and seeds are never logged. The age passphrase is still required after download.
 
+## Web login and sessions
+
+`POST /web-login` takes `{"password": "...", "code": "..."}` and answers `200 {ok:true}`, `401 {ok:false}` or
+`429 {ok:false}` with `Retry-After`. It never says which factor failed.
+
+- The password is checked against `WEB_PASSWORD_HASH` (`pbkdf2-sha256$<iterations>$<saltB64>$<hashB64>`, 32-byte key,
+  made by [`scripts/web-password-hash.mjs`](../apps/boot-worker/scripts/web-password-hash.mjs), which reads the
+  password from stdin, never argv). Cloudflare's WebCrypto rejects PBKDF2 above 100000 iterations, so use at most
+  that for the deployed Worker. An unset or malformed hash makes every login fail.
+- The code goes through the same `OtpGuard.attempt` as the bundle, together with the password result: a wrong
+  password with a valid code is one failure and does not consume the TOTP step or burn a backup phrase. Malformed
+  codes still count as a failure.
+- The client key is the end user's IP, forwarded by the web Worker in `X-Web-Client-IP`; that header is trusted only
+  because the request carries a bearer. `CF-Connecting-IP` is ignored on this route.
+
+The web Worker (`boot-web`) turns a successful login into a session cookie: `boot_session`, HMAC-SHA256 over an
+expiry, signed with `SESSION_SECRET` (at least 16 chars), 12 h lifetime, `HttpOnly`, `SameSite=Strict`, `Secure` in
+production. If `SESSION_SECRET` is missing in production no session can be created or verified, so nobody gets in.
+The middleware checks the session on every path except `/login` and the PWA shell files (manifest, service worker,
+offline page, icons); the `/api/browse` route handlers and the OTP unlock server action
+check it again, because route handlers and server actions are reachable directly.
+
+Mock mode: with `WEB_TOKEN` unset, the web UI shows clearly labelled made-up hosts, OTP numbers and tab snapshots.
+The snapshots are encrypted to a public throwaway demo identity (`DEMO_IDENTITY` in
+[`apps/web/lib/browse-server.ts`](../apps/web/lib/browse-server.ts)), so the unlock and decrypt path can be tried end to
+end. The mock login (any password, code `000000`) exists only outside production.
+
+## Sync status
+
+`bak` (the backup tool in the dotfiles repo) ends each push with `POST /sync/status`: a `SyncReport` from
+[`packages/api-types`](../packages/api-types/src/index.ts) with the host, the last push time, per-set run time, exit
+code, snapshot count and size, repos with unpushed commits and the R2 usage against its budget. The Worker rebuilds
+the object field by field (unknown keys dropped, host `[A-Za-z0-9._-]{1,64}`, set names from `SYNC_TAGS`, bounded
+integers and string lengths, at most 200 repo names) and stores it as `sync/<host>.json` with `receivedAt`. The
+dashboard marks a set stale after its own limit (3 h for learnings and tabs, 36 h for history and works, 7 d for
+media, 14 d for browser profiles, which are only copied while the browser is closed).
+
+These reports are plaintext metadata (hostnames, timestamps, sizes, repo paths); nothing in them is secret.
+
+## Browse store (tabs and history)
+
+Keys: `tabs/<host>/<YYYY-MM-DD>/<HH>.json.age` (hourly, written by `boot-agent browse-push`) and
+`history/<host>/<YYYY-MM-DD>.json.age` (daily, written by a dotfiles script). Dates and hours are UTC.
+
+- Objects are encrypted on the PC to an age X25519 public recipient (`~/.tokens/.browse_recipient`). `boot-agent
+  keygen` writes only the recipient (mode 0600) and prints the secret identity once, for the password manager.
+- The Worker and both R2 buckets only see ciphertext. The browser decrypts with the identity the user pastes on the
+  Unlock page; it is kept in IndexedDB on that device (memory only if storage is unavailable) and never sent anywhere.
+- Key validation (Worker and web): `[A-Za-z0-9._\-/]{1,200}`, no `..`, no `//`, no leading `/`, no trailing `/`. The
+  path is decoded once and the decoded value is validated, so `%2e%2e%2f` and `%2f%2f` are rejected.
+- `GET /browse/<key>` supports one `Range: bytes=a-b`, `a-` or `-n` (206 with `Content-Range`, 416 when
+  unsatisfiable). Responses are `Cache-Control: private, no-store`. Listing pages hold 100 keys by default, 1000 max.
+- `boot-agent browse-push` skips the upload when the tab set and profile names hash the same as the last upload for
+  that hour, and deletes this host's tab snapshots older than `--keep-days` (default 365).
+
+## boot-agent
+
+[`apps/agent`](../apps/agent) is a Rust CLI run from the backup schedule on each PC.
+
+| Command | What it does |
+|---|---|
+| `boot-agent keygen [--recipient-file F] [--force]` | new age identity; writes only the public recipient, prints the secret once |
+| `boot-agent tabs-json --stage DIR` | prints the extracted `BrowseTabsDoc` (debug aid, no network) |
+| `boot-agent browse-push [--stage DIR] [--dry-run] [--keep-days N]` | extract, encrypt, upload, garbage-collect |
+
+It reads Chromium-family session files (Chrome, Chromium, Brave, Vivaldi, Edge: SNSS `Sessions/Session_*`) and
+Firefox `sessionstore-backups/recovery.jsonlz4` or `previous.jsonlz4` (mozLz4) from the backup staging copy, plus the profile names from
+Chrome's `Local State` and Firefox's `profiles.ini`. Corrupt input is skipped, never a panic. The bearer
+(`~/.tokens/.boot`) is only sent to exactly `https://boot.ittisafur.com`, with redirects disabled;
+`BOOT_AGENT_ALLOW_URL_OVERRIDE=1` lifts that for tests. Other overrides: `BOOT_URL`, `BOOT_AGENT_RECIPIENT_FILE`,
+`BOOT_AGENT_TOKEN_FILE`, `BAK_STATE_DIR`.
+
 ## Use
+
+`secrets-export`, `boot-publish` and `boot-otp-setup` are scripts in the
+[dotfiles repo](https://github.com/ittisafur/dotfiles-arch).
 
 ```sh
 # on a trusted machine (dotfiles repo)
 secrets-export                                   # encrypts ~/.tokens ~/.env ssh key ... and PUTs it
 curl -X PUT -H "Authorization: Bearer $(cat ~/.tokens/.boot)" \
-     --data-binary @~/dotfiles/install/bootstrap.sh https://boot.ittisafur.com/bootstrap.sh
+     --data-binary @"$HOME/dotfiles/install/bootstrap.sh" https://boot.ittisafur.com/bootstrap.sh
 
 # on a brand-new Omarchy machine
 curl -fsSL https://boot.ittisafur.com | sh
 ```
 
+The stage-0 script asks for the sudo password, then an authenticator code or backup phrase, then the bundle
+passphrase (all from `/dev/tty`, so piping into `sh` works). After an accepted code the passphrase must be entered
+within 60 s (3 tries). It refuses bundle members outside an allowlist (`.tokens`, `.ssh`, `.env`, ...), links in the
+archive, and symlinked target directories; it passes secrets to `curl` through a stdin config, never argv, and sends a
+saved bearer only to the pinned HTTPS host. Then it clones the dotfiles and runs their installer and tests.
+
 ## Local dev (no Cloudflare account needed)
 
 ```sh
-pnpm install && pnpm typecheck && pnpm test   # monorepo: apps/boot-worker, packages/otp (apps/installer, apps/web come next)
-apps/boot-worker/scripts/test-local.sh                 # starts wrangler dev --local with test-only values and asserts the OTP behaviour
-node apps/boot-worker/scripts/totp.mjs <BASE32_SEED>   # current code for a seed (or $TOTP_SECRET)
+pnpm install --frozen-lockfile && pnpm typecheck
+pnpm --filter ./packages/otp test                    # clientKey + PBKDF2 unit assertions
+pnpm --filter ./apps/web selftest                    # browse crypto, key validation, grouping
+(cd apps/agent && cargo test --locked)               # parsers, age, push/GC against a mock server
+bash apps/boot-worker/scripts/test-local.sh          # wrangler dev --local with test-only values; asserts the OTP gate and every route family
+node apps/boot-worker/scripts/totp.mjs <BASE32_SEED> # current code for a seed (or $TOTP_SECRET)
+pnpm --filter boot-web dev                           # web UI in mock mode on http://localhost:3000
 ```
 
-## Deploying (manual, when you are ready)
+`pnpm test` runs the `test` script of every package (the otp unit tests and `test-local.sh`).
+
+## Deploying (manual)
 
 ```sh
+# boot Worker (from apps/boot-worker)
 wrangler r2 bucket create boot
+wrangler r2 bucket create boot-browse
 wrangler secret put BOOT_TOKEN            # long random; also store as: token-set boot
 wrangler secret put TOTP_SECRET           # base32 seed (see dotfiles boot-otp-setup)
+wrangler secret put WEB_TOKEN             # long random, different from BOOT_TOKEN
+wrangler secret put WEB_PASSWORD_HASH     # output of scripts/web-password-hash.mjs (<= 100000 iterations)
 wrangler deploy                           # also applies the OtpGuard Durable Object migration
+
+# web Worker (from apps/web)
+wrangler secret put WEB_TOKEN             # same value as on the boot Worker
+wrangler secret put SESSION_SECRET        # long random, at least 16 chars
+pnpm run deploy                           # opennextjs-cloudflare build && deploy
 ```
 
-Rate limiting in the worker is a best-effort per-isolate counter (30 GETs/min/IP). For real enforcement add a
-Cloudflare WAF rate-limiting rule on the hostname.
+Rate limiting: the Worker has a best-effort per-isolate counter on the public paths (30 GETs per minute per IP,
+429 + `Retry-After: 60`). It is not shared across isolates or locations, so it is not real enforcement; a zone
+rate-limiting rule fronts the hostname for that. The OTP lockout above does not depend on either: it lives in the
+Durable Object.
