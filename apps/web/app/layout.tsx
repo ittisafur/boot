@@ -34,6 +34,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             <nav aria-label="Main">
               <Link href="/">Hosts</Link>
               <Link href="/tabs">Tabs</Link>
+              <Link href="/history">History</Link>
               <Link href="/unlock">Unlock</Link>
               <Link href="/otp">OTP</Link>
               <form action={logout}><button type="submit" className="link">Sign out</button></form>

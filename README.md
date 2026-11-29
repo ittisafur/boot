@@ -4,7 +4,7 @@ Hono worker for `boot.levantarlabs.com` (deployed). Backed by one R2 bucket (`le
 
 | Route | Auth | Purpose |
 |---|---|---|
-| `GET /`, `GET /bootstrap.sh` | public, rate-limited | the stage-0 installer (`~/dotfiles/install/bootstrap.sh`, contains no secrets) |
+| `GET /`, `GET /bootstrap.sh` | public, rate-limited | the stage-0 installer (`apps/installer/bootstrap.sh`, synced from `~/dotfiles/install/bootstrap.sh`; no secrets) |
 | `GET/HEAD /secrets.age` | bearer **or** `X-Boot-OTP: <6-digit code or backup phrase>` | the age-encrypted secrets bundle |
 | `PUT /secrets.age` (≤5 MB), `PUT /bootstrap.sh` (≤512 KB) | `Authorization: Bearer $BOOT_TOKEN` | publish from a trusted machine |
 | `PUT /otp-backup-codes` (JSON ≤8 KB) | bearer | replace all single-use backup phrase hashes |

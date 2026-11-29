@@ -54,6 +54,7 @@ export type OtpStatus = Record<string, unknown>;
 // see ciphertext; the browser decrypts with an identity the user pastes once. Keys match /^[A-Za-z0-9._\-\/]{1,200}$/
 // without "..", "//" or a leading "/".
 //   tabs/<host>/<YYYY-MM-DD>/<HH>.json.age   -> JSON of BrowseTabsDoc (after decryption)
+//   history/<host>/<YYYY-MM-DD>.json.age    -> JSON of BrowseHistoryDoc (after decryption)
 // Worker routes (boot-worker, bucket `levantar-browse`, binding BROWSE):
 //   PUT    /browse/<key>        bearer only, body <= BROWSE_MAX_BYTES, 201 {ok:true,key,size}
 //   DELETE /browse/<key>        bearer only, 200 {ok:true}
@@ -84,6 +85,33 @@ export type BrowseTab = {
 export type BrowseProfile = { browser: string; profile: string; name: string; user?: string };
 
 export type BrowseTabsDoc = { version: 1; host: string; capturedTs: number; tabs: BrowseTab[]; /** absent in older snapshots */ profiles?: BrowseProfile[] };
+
+export type BrowseHistoryVisit = {
+  browser: string;
+  profile: string;
+  url: string;
+  title: string;
+  /** unix seconds */
+  visitedTs: number | null;
+  typed?: boolean;
+};
+
+export type BrowseHistoryBookmark = {
+  browser: string;
+  profile: string;
+  title: string;
+  url: string;
+  folder?: boolean;
+};
+
+/** Plaintext of history/<host>/<YYYY-MM-DD>.json.age */
+export type BrowseHistoryDoc = {
+  version: 1;
+  host: string;
+  capturedTs: number;
+  visits: BrowseHistoryVisit[];
+  bookmarks: BrowseHistoryBookmark[];
+};
 
 export type BrowseListItem = { key: string; size: number; uploaded: string };
 export type BrowseListResponse = { objects: BrowseListItem[]; truncated: boolean; cursor?: string };
