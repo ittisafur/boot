@@ -25,8 +25,8 @@ flowchart LR
         BOOT["boot Worker, Hono<br/>boot.ittisafur.com"]
         WEB["boot-web Worker, Next.js on OpenNext<br/>app.boot.ittisafur.com"]
         GUARD[("OtpGuard<br/>SQLite Durable Object<br/>replay state, lockouts")]
-        R2[("R2 boot<br/>bootstrap.sh, secrets.age,<br/>state, sync reports")]
-        BROWSE[("R2 boot-browse<br/>age ciphertext only")]
+        R2[("R2 ittisafur-boot<br/>secrets.age, state,<br/>sync reports")]
+        BROWSE[("R2 ittisafur-browse<br/>age ciphertext only")]
     end
     NEW -- "GET / (public)<br/>GET /secrets.age + X-Boot-OTP" --> BOOT
     PC -- "bearer: publish bundle,<br/>POST /sync/status, PUT /browse/*" --> BOOT
@@ -105,7 +105,7 @@ redirects disabled.
 | read access to the R2 buckets | the bundle (see above); plaintext sync reports (hostnames, backup times and sizes, paths of repos with unpushed commits) and per-machine state; browse key names and sizes | decrypt tabs or history: the uploading PCs hold only the public recipient, and no server holds the identity |
 | `WEB_TOKEN` | read sync reports and OTP counters; list and download browse ciphertext; choose `X-Web-Client-IP` on `/web-login`, which sidesteps the per-client lockout there (the global caps of 20 failures an hour and 100 a day still hold) | clear the OTP locks, download the bundle without a code, read state, write or delete any stored object, change backup codes, publish a script, decrypt browse data |
 | a web session cookie (12 h) | part of what `WEB_TOKEN` exposes, through the UI | clear the OTP locks; decrypt browse data without the identity on that device |
-| `BOOT_TOKEN`, or write access to bucket `boot` | replace the bundle with one my passphrase does not open (a failed install, not a takeover); with the token, also download the bundle without a code, read state and delete browse data | change `bootstrap.sh`: it is compiled into the Worker, so only a deploy with Cloudflare credentials can | decrypt the bundle or browse data offline, or forge a bundle that my passphrase opens |
+| `BOOT_TOKEN`, or write access to bucket `ittisafur-boot` | replace the bundle with one my passphrase does not open (a failed install, not a takeover); with the token, also download the bundle without a code, read state and delete browse data | change `bootstrap.sh`: it is compiled into the Worker, so only a deploy with Cloudflare credentials can | decrypt the bundle or browse data offline, or forge a bundle that my passphrase opens |
 | an unlocked phone browser | decrypt every tab and history snapshot (the identity stays in IndexedDB until "Forget identity") | download the bundle without a code |
 
 Out of scope: a compromised trusted machine (it holds the bearer), and the Cloudflare account itself.

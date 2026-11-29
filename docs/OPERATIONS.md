@@ -8,16 +8,15 @@ to deploy. For the overview, architecture and threat model see the [top-level RE
 
 | Worker | Hostname | Bindings |
 |---|---|---|
-| `boot` ([`apps/boot-worker`](../apps/boot-worker/src/index.ts), Hono) | `boot.ittisafur.com` | R2 `boot` (`BUCKET`), R2 `boot-browse` (`BROWSE`), Durable Object `OtpGuard` (`OTP_GUARD`) |
+| `boot` ([`apps/boot-worker`](../apps/boot-worker/src/index.ts), Hono) | `boot.ittisafur.com` | R2 `ittisafur-boot` (`BUCKET`), R2 `ittisafur-browse` (`BROWSE`), Durable Object `OtpGuard` (`OTP_GUARD`) |
 | `boot-web` ([`apps/web`](../apps/web), Next.js on OpenNext) | `app.boot.ittisafur.com` | static assets; calls `boot` at `BOOT_API_URL=https://boot.ittisafur.com` with `WEB_TOKEN` |
 
-Both Workers are deployed on the `ittisafur.com` zone (minimum TLS version 1.2). The previous hostnames
-`boot.levantarlabs.com` and `app.boot.levantarlabs.com` are attached as second custom-domain routes while existing
-machines and the installed PWA move over; they are removed after the grace period. `workers_dev` and preview URLs are
+Both Workers are deployed on the `ittisafur.com` zone (minimum TLS version 1.2). `workers_dev` and preview URLs are
 off for both Workers, so the custom domains are the only entry points.
 
-R2 `boot` holds `bootstrap.sh`, `secrets.age`, `state/<machine>/<key>.json` and `sync/<host>.json`. R2 `boot-browse`
-holds only age ciphertext (`tabs/...`, `history/...`).
+R2 `ittisafur-boot` holds `secrets.age`, `state/<machine>/<key>.json` and `sync/<host>.json` (`bootstrap.sh` is
+compiled into the Worker, not read from R2). R2 `ittisafur-browse` holds only age ciphertext (`tabs/...`,
+`history/...`).
 
 ## Routes (`boot` Worker)
 
@@ -237,8 +236,8 @@ pnpm --filter boot-web dev                           # web UI in mock mode on ht
 
 ```sh
 # boot Worker (from apps/boot-worker)
-wrangler r2 bucket create boot
-wrangler r2 bucket create boot-browse
+wrangler r2 bucket create ittisafur-boot --location apac
+wrangler r2 bucket create ittisafur-browse --location apac
 wrangler secret put BOOT_TOKEN            # long random; also store as: token-set boot
 wrangler secret put TOTP_SECRET           # base32 seed (see dotfiles boot-otp-setup)
 wrangler secret put WEB_TOKEN             # long random, different from BOOT_TOKEN
@@ -265,7 +264,6 @@ Two layers, neither of which the OTP lockout depends on (that lives in the Durab
   `/bootstrap.sh`, `/secrets.age`; counted per IP and Cloudflare data centre; more than 20 requests in 10 s blocks
   that client for 10 s. Because it covers `/secrets.age`, it also caps how fast one IP can try codes, independent of
   the lockout state. The authenticated upload paths (`/sync`, `/browse`, `/state`) are deliberately left out:
-  `boot-agent` and `bak push` upload sequentially in bursts. The grace-period hostname `boot.levantarlabs.com` is on
-  another zone and is not covered by this rule.
+  `boot-agent` and `bak push` upload sequentially in bursts.
 - Worker: a best-effort per-isolate counter on the public paths `/` and `/bootstrap.sh` (30 GETs per minute per IP,
   429 + `Retry-After: 60`). It is not shared across isolates or locations, so on its own it is not enforcement.

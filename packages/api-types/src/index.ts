@@ -55,7 +55,7 @@ export type OtpStatus = Record<string, unknown>;
 // without "..", "//" or a leading "/".
 //   tabs/<host>/<YYYY-MM-DD>/<HH>.json.age   -> JSON of BrowseTabsDoc (after decryption)
 //   history/<host>/<YYYY-MM-DD>.json.age    -> JSON of BrowseHistoryDoc (after decryption)
-// Worker routes (boot-worker, bucket `boot-browse`, binding BROWSE):
+// Worker routes (boot-worker, bucket `ittisafur-browse`, binding BROWSE):
 //   PUT    /browse/<key>        bearer only, body <= BROWSE_MAX_BYTES, 201 {ok:true,key,size}
 //   DELETE /browse/<key>        bearer only, 200 {ok:true}
 //   GET    /browse/<key>        bearer or WEB_TOKEN, raw ciphertext, supports Range, 404 if absent

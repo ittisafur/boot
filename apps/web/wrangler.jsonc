@@ -10,9 +10,7 @@
   "observability": { "enabled": true },
   // Login is password + TOTP (no Cloudflare Access needed).
   "routes": [
-    { "pattern": "app.boot.ittisafur.com", "custom_domain": true },
-    // Previous hostname, kept while the installed PWA moves over; removed after the grace period.
-    { "pattern": "app.boot.levantarlabs.com", "custom_domain": true }
+    { "pattern": "app.boot.ittisafur.com", "custom_domain": true }
   ],
   "vars": {
     "BOOT_API_URL": "https://boot.ittisafur.com"

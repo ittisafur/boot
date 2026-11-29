@@ -7,13 +7,11 @@
   // apps/installer/bootstrap.sh is imported as a string and served from the Worker bundle (not from R2).
   "rules": [{ "type": "Text", "globs": ["**/*.sh"], "fallthrough": true }],
   "r2_buckets": [
-    { "binding": "BUCKET", "bucket_name": "boot" },
-    { "binding": "BROWSE", "bucket_name": "boot-browse" }
+    { "binding": "BUCKET", "bucket_name": "ittisafur-boot" },
+    { "binding": "BROWSE", "bucket_name": "ittisafur-browse" }
   ],
   "routes": [
-    { "pattern": "boot.ittisafur.com", "custom_domain": true },
-    // Previous hostname, kept while existing machines move over; removed after the grace period.
-    { "pattern": "boot.levantarlabs.com", "custom_domain": true }
+    { "pattern": "boot.ittisafur.com", "custom_domain": true }
   ],
   "durable_objects": { "bindings": [{ "name": "OTP_GUARD", "class_name": "OtpGuard" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["OtpGuard"] }],

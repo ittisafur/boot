@@ -10,8 +10,8 @@ export { clientKey };
 
 type Env = {
   Bindings: {
-    BUCKET: R2Bucket;
-    BROWSE: R2Bucket; // boot-browse: age-encrypted browse index objects (ciphertext only)
+    BUCKET: R2Bucket; // ittisafur-boot: secrets.age, state/<machine>/<key>.json, sync/<host>.json
+    BROWSE: R2Bucket; // ittisafur-browse: age-encrypted browse index objects (ciphertext only)
     BOOT_TOKEN: string; // wrangler secret; bearer for every write and for /state
     WEB_PASSWORD_HASH?: string; // wrangler secret; pbkdf2-sha256$<iters>$<saltB64>$<hashB64>. Unset/malformed => /web-login always 401
     WEB_TOKEN?: string; // wrangler secret; scoped bearer for the web UI Worker (WEB_ROUTES only)
