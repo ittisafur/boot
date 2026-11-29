@@ -25,7 +25,8 @@ holds only age ciphertext (`tabs/...`, `history/...`).
 |---|---|---|
 | `GET /`, `GET /bootstrap.sh` | public, rate-limited | the stage-0 installer ([`apps/installer/bootstrap.sh`](../apps/installer/bootstrap.sh), mirrored from the dotfiles repo; no secrets) |
 | `GET/HEAD /secrets.age` | bearer **or** `X-Boot-OTP: <6-digit code or backup phrase>` | the age-encrypted secrets bundle |
-| `PUT /secrets.age` (≤5 MB), `PUT /bootstrap.sh` (≤512 KB) | `Authorization: Bearer $BOOT_TOKEN` | publish from a trusted machine |
+| `PUT /secrets.age` (≤5 MB) | `Authorization: Bearer $BOOT_TOKEN` | publish the bundle from a trusted machine |
+| `PUT /bootstrap.sh` | none | always `405`: the installer is compiled into the Worker; change it with a deploy (see [apps/installer](../apps/installer/README.md)) |
 | `PUT /otp-backup-codes` (JSON ≤8 KB) | bearer | replace all single-use backup phrase hashes |
 | `GET /otp-status` | bearer or `WEB_TOKEN` | OTP diagnostics |
 | `POST /otp-unlock` | bearer only | lockout recovery (deliberately not in the `WEB_TOKEN` scope) |
@@ -200,14 +201,13 @@ Chrome's `Local State` and Firefox's `profiles.ini`. Corrupt input is skipped, n
 
 ## Use
 
-`secrets-export`, `boot-publish` and `boot-otp-setup` are scripts in the
+`secrets-export` and `boot-otp-setup` are scripts in the
 [dotfiles repo](https://github.com/ittisafur/dotfiles-arch).
 
 ```sh
 # on a trusted machine (dotfiles repo)
 secrets-export                                   # encrypts ~/.tokens ~/.env ssh key ... and PUTs it
-curl -X PUT -H "Authorization: Bearer $(cat ~/.tokens/.boot)" \
-     --data-binary @"$HOME/dotfiles/install/bootstrap.sh" https://boot.ittisafur.com/bootstrap.sh
+apps/installer/sync-from-dotfiles.sh && pnpm --filter boot-worker run deploy   # ship a changed installer
 
 # on a brand-new Omarchy machine
 curl -fsSL https://boot.ittisafur.com | sh

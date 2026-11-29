@@ -37,7 +37,6 @@ check() { # name want got
 code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
 otp() { node scripts/totp.mjs "$TEST_SEED"; }
 seed_server() {
-  code -X PUT -H "Authorization: Bearer $TEST_TOKEN" --data-binary 'echo hi' "$URL/bootstrap.sh" >/dev/null
   code -X PUT -H "Authorization: Bearer $TEST_TOKEN" --data-binary 'fakebundle' "$URL/secrets.age" >/dev/null
 }
 
@@ -49,7 +48,10 @@ if echo "$ck" | grep -q '^FAIL'; then echo "$ck" | grep '^FAIL'; fail=1; fi
 echo "== scenario 1: per-IP and per-/64 lockout =="
 start_server
 
-check "PUT bootstrap.sh bearer" 201 "$(code -X PUT -H "Authorization: Bearer $TEST_TOKEN" --data-binary 'echo hi' "$URL/bootstrap.sh")"
+check "PUT bootstrap.sh bearer refused (script is in the build)" 405 "$(code -X PUT -H "Authorization: Bearer $TEST_TOKEN" --data-binary 'echo hi' "$URL/bootstrap.sh")"
+want_sha="$(sha256sum ../installer/bootstrap.sh | cut -d' ' -f1)"
+check "GET / serves apps/installer/bootstrap.sh byte for byte" "$want_sha" "$(curl -s "$URL/" | sha256sum | cut -d' ' -f1)"
+check "X-Bootstrap-SHA256 header matches the bytes" "$want_sha" "$(curl -s -D - -o /dev/null "$URL/bootstrap.sh" | tr -d '\r' | awk -F': ' 'tolower($1)=="x-bootstrap-sha256"{print $2}')"
 check "PUT secrets.age bearer (seed)" 201 "$(code -X PUT -H "Authorization: Bearer $TEST_TOKEN" --data-binary 'fakebundle' "$URL/secrets.age")"
 check "PUT secrets.age no bearer" 401 "$(code -X PUT --data-binary x "$URL/secrets.age")"
 check "GET /bootstrap.sh public" 200 "$(code "$URL/bootstrap.sh")"

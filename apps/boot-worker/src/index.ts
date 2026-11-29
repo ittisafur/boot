@@ -1,3 +1,6 @@
+// The stage-0 installer is compiled into the Worker, not stored in R2: replacing what a new machine pipes into `sh`
+// needs a deploy (Cloudflare credentials), never the bearer or bucket write access.
+import BOOTSTRAP_SH from "../../installer/bootstrap.sh";
 import { Hono } from "hono";
 import { DurableObject } from "cloudflare:workers";
 import { SYNC_TAGS, type SyncReport, type SyncSetStatus, type RemoteStatus, type BrowseListResponse, type BrowsePutResponse, BROWSE_MAX_BYTES, type StoredSyncReport, type SyncStatusAck, type SyncHostsResponse, WebLoginResponse } from "@boot/api-types";
@@ -18,7 +21,6 @@ type Env = {
 };
 
 const MAX_BUNDLE = 5 * 1024 * 1024; // secrets.age
-const MAX_SCRIPT = 512 * 1024; // bootstrap.sh
 const MAX_STATE = 64 * 1024; // state json
 const RATE_LIMIT = 30; // public GETs per IP per window
 const RATE_WINDOW_MS = 60_000;
@@ -310,8 +312,22 @@ async function serveObject(c: any, key: string, type: string) {
   return new Response(obj.body, { headers: { "Content-Type": type, ...noStore } });
 }
 
-app.get("/", (c) => serveObject(c, "bootstrap.sh", "text/x-shellscript; charset=utf-8"));
-app.get("/bootstrap.sh", (c) => serveObject(c, "bootstrap.sh", "text/x-shellscript; charset=utf-8"));
+let bootstrapSha: Promise<string> | undefined; // computed once per isolate (no async work at global scope)
+const sha256Hex = async (text: string) =>
+  [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+async function serveBootstrap(c: any) {
+  bootstrapSha ??= sha256Hex(BOOTSTRAP_SH);
+  return c.body(BOOTSTRAP_SH, 200, {
+    "Content-Type": "text/x-shellscript; charset=utf-8",
+    // Same bytes as apps/installer/bootstrap.sh at the deployed commit, so anyone can check it against the repo.
+    "X-Bootstrap-SHA256": await bootstrapSha,
+    ...noStore,
+  });
+}
+app.get("/", serveBootstrap);
+app.get("/bootstrap.sh", serveBootstrap);
 app.get("/secrets.age", (c) => serveObject(c, "secrets.age", "application/octet-stream"));
 
 // ---- OTP diagnostics (bearer only via the default-deny middleware) ---------
@@ -376,7 +392,9 @@ async function putBounded(c: any, key: string, max: number, type: string) {
 }
 
 app.put("/secrets.age", (c) => putBounded(c, "secrets.age", MAX_BUNDLE, "application/octet-stream"));
-app.put("/bootstrap.sh", (c) => putBounded(c, "bootstrap.sh", MAX_SCRIPT, "text/x-shellscript"));
+app.put("/bootstrap.sh", (c) =>
+  c.text("the installer is part of the Worker build; change apps/installer/bootstrap.sh and deploy\n", 405, { Allow: "GET, HEAD", ...noStore }),
+);
 
 // ---- small per-machine state ----------------------------------------------
 
