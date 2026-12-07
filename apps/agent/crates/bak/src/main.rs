@@ -64,6 +64,11 @@ fn main() {
     // SAFETY: umask has no failure mode.
     unsafe { libc::umask(0o077) };
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // the installers compare this with the release pin; it needs no config, state or bash
+    if args.len() == 1 && matches!(args[0].to_str(), Some("--version" | "-V")) {
+        println!("bak {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     // a non-UTF-8 subcommand is never one of ours: it goes to bash as-is
     let cmd = args.first().map(|a| a.to_string_lossy().into_owned()).unwrap_or_else(|| "help".to_string());
     let ported = args.first().and_then(|a| a.to_str()).is_some_and(|c| matches!(c, "push" | "report" | "pending-bytes" | "shutdown-push"));

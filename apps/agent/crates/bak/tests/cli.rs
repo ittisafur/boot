@@ -116,6 +116,22 @@ fn flock_free(p: &Path) -> bool {
 // ---------- argv and the bash fallback ----------
 
 #[test]
+fn version_needs_no_config_and_never_reaches_bak_sh() {
+    let t = T::new();
+    let sh = t.p("bak-sh");
+    write_exe(&sh, "#!/bin/sh\nexit 3\n");
+    let want = format!("bak {}\n", env!("CARGO_PKG_VERSION"));
+    for flag in ["--version", "-V"] {
+        let o = t.cmd().env("BAK_SH", &sh).arg(flag).output().unwrap();
+        assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+        assert_eq!(String::from_utf8_lossy(&o.stdout), want);
+    }
+    // with more arguments it is not the version query: bash handles it
+    let o = t.cmd().env("BAK_SH", &sh).args(["--version", "x"]).output().unwrap();
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+}
+
+#[test]
 fn non_utf8_args_reach_bak_sh_unchanged() {
     let t = T::new();
     let sh = t.p("bak-sh");
