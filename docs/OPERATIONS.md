@@ -156,13 +156,22 @@ in the repo. The mock login (any password, code `000000`) exists only outside pr
 
 ## Sync status
 
-`bak` (the backup tool in the dotfiles repo) ends each push with `POST /sync/status`: a `SyncReport` from
+`bak` ends each push with `POST /sync/status`: a `SyncReport` from
 [`packages/api-types`](../packages/api-types/src/index.ts) with the host, the last push time, per-set run time, exit
 code, snapshot count and size, repos with unpushed commits and the R2 usage against its budget. The Worker rebuilds
 the object field by field (unknown keys dropped, host `[A-Za-z0-9._-]{1,64}`, set names from `SYNC_TAGS`, bounded
 integers and string lengths, at most 200 repo names) and stores it as `sync/<host>.json` with `receivedAt`. The
 dashboard marks a set stale after its own limit (3 h for learnings and tabs, 36 h for history and works, 7 d for
 media, 14 d for browser profiles, which are only copied while the browser is closed).
+
+`bak` is being ported from bash (dotfiles, now `bak-sh`) to Rust in [`crates/bak`](../apps/agent/crates/bak). The
+Rust binary handles `push`, `report [--dry-run]`, `pending-bytes` and `shutdown-push` (client `bak/3`; bash sends
+`bak/2`) and execs `$BAK_SH` with `BAK_SH_FALLBACK=1` for every other command. Both use the same state files and
+flock files. The Rust side is stricter: `BAK_STATUS_URL` may only be `https://boot.ittisafur.com/sync/status`,
+`BAK_SH` and `BAK_RESTIC` must be absolute paths, `BAK_KEEP_<TAG>` may only hold `--keep-*` pairs, an invalid number
+warns and uses the default, and a timeout of `0` means none (as with `timeout 0`). One sample report,
+[`packages/api-types/fixtures/sync-report.json`](../packages/api-types/fixtures/sync-report.json), pins the contract:
+the Rust types round-trip it and `apps/boot-worker/scripts/test-local.sh` POSTs it.
 
 These reports are plaintext metadata (hostnames, timestamps, sizes, repo paths); nothing in them is secret.
 

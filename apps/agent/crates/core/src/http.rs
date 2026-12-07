@@ -55,9 +55,14 @@ pub fn check_base_url(url: &str, allow_override: bool) -> Result<String> {
 
 impl HttpClient {
     pub fn new(base_url: &str, token: &str, allow_override: bool) -> Result<Self> {
+        Self::with_timeout(base_url, token, allow_override, Duration::from_secs(15))
+    }
+
+    /// Like `new`, with a different whole-request timeout.
+    pub fn with_timeout(base_url: &str, token: &str, allow_override: bool, timeout: Duration) -> Result<Self> {
         let base = check_base_url(base_url, allow_override)?;
         let http = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(15))
+            .timeout(timeout)
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
         Ok(Self { base, token: token.trim().to_string(), http })
@@ -90,6 +95,27 @@ impl HttpClient {
         let r = self.send(|| {
             self.http.post(&url).header(reqwest::header::CONTENT_TYPE, "application/json").body(json.clone())
         })?;
+        Ok(r.status().as_u16())
+    }
+}
+
+impl HttpClient {
+    /// One POST of `body` as JSON to `path` (absolute), no retry: returns whatever HTTP status came back (5xx
+    /// included). Err on a network error or timeout. Neither the token nor the URL is logged.
+    pub fn post_json_once(&self, path: &str, body: &impl Serialize) -> Result<u16> {
+        if !path.starts_with('/') {
+            bail!("post_json_once: path must start with '/'");
+        }
+        let url = format!("{}{path}", self.base);
+        let json = serde_json::to_vec(body).context("serializing request body")?;
+        let r = self
+            .http
+            .post(&url)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .bearer_auth(&self.token)
+            .body(json)
+            .send()
+            .map_err(|e| anyhow!("request failed: {}", e.without_url()))?;
         Ok(r.status().as_u16())
     }
 }
@@ -227,6 +253,15 @@ mod tests {
         let client = HttpClient::new(&base, "s3cret-token", true).unwrap();
         let err = client.post_json("/sync/status", &serde_json::json!({})).unwrap_err().to_string();
         assert!(err.contains("500") && !err.contains("s3cret-token"));
+    }
+
+    #[test]
+    fn post_json_once_does_not_retry() {
+        let (base, seen) = mock_server(vec!["503 Service Unavailable", "200 OK"]);
+        let client = HttpClient::with_timeout(&base, "t", true, Duration::from_secs(5)).unwrap();
+        assert_eq!(client.post_json_once("/sync/status", &serde_json::json!({})).unwrap(), 503);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert!(client.post_json_once("sync/status", &serde_json::json!({})).is_err());
     }
 
     #[test]

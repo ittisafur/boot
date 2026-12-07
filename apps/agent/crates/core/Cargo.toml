@@ -1,6 +1,6 @@
 [package]
 name = "boot-core"
-description = "Shared pieces of the boot PC-side tools: the pinned boot-worker HTTP client and env/path helpers"
+description = "Shared pieces of the boot PC-side tools: the pinned boot-worker HTTP client, env/path helpers and the bak building blocks"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,3 +15,7 @@ anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 reqwest.workspace = true
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

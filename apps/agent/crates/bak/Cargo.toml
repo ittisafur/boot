@@ -1,6 +1,6 @@
 [package]
 name = "bak"
-description = "PC-side backup runner for boot (placeholder)"
+description = "PC-side backup tool for boot: local-first restic backups, R2 push and the sync status report (ported from bash one command at a time)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,3 +9,14 @@ publish.workspace = true
 [[bin]]
 name = "bak"
 path = "src/main.rs"
+
+[dependencies]
+boot-core.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

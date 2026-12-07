@@ -1,0 +1,19 @@
+{
+  "host": "workstation-1",
+  "at": "2026-12-07T09:15:02Z",
+  "lastPushTs": 1796634902,
+  "sets": {
+    "learnings": { "lastRunTs": 1796634000, "lastRc": 0, "snapshots": 38, "sizeBytes": 412318720 },
+    "tabs": { "lastRunTs": 1796632800, "lastRc": 0, "snapshots": 31, "sizeBytes": 18874368 },
+    "history": { "lastRunTs": 1796612400, "lastRc": 0, "snapshots": 22, "sizeBytes": 10485760 },
+    "browsers": { "lastRunTs": 1796545200, "lastRc": 0, "snapshots": 5, "sizeBytes": 1288490188 },
+    "works": { "lastRunTs": 1796607000, "lastRc": 0, "snapshots": 27, "sizeBytes": 3865470566 },
+    "media": { "lastRunTs": 1796609400, "lastRc": 1, "snapshots": 13, "sizeBytes": 2147483648 },
+    "databases": { "lastRunTs": 1796607600, "lastRc": 0, "snapshots": 5 },
+    "downloads": { "lastRunTs": 1796263200, "lastRc": 0, "snapshots": 4, "sizeBytes": 734003200 },
+    "home": { "lastRunTs": null, "lastRc": null }
+  },
+  "unpushedRepos": ["Works/LevantarLabs/boot", "dotfiles", "Projects/scratch-notes"],
+  "remote": { "storedBytes": 4831838208, "budgetBytes": 6442450944, "measuredTs": 1796634903 },
+  "client": "bak/3"
+}

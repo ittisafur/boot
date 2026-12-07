@@ -243,6 +243,10 @@ check "sync GET hosts" 200 "$(code "${AUTH[@]}" "$URL/sync/hosts")"
 check "sync GET hosts shows posted host" "laptop-1 bak-test yes" "$(curl -s "${AUTH[@]}" "$URL/sync/hosts" | node -e 'const j=JSON.parse(require("fs").readFileSync(0,"utf8"));const h=j.hosts[0];process.stdout.write(h.host+" "+h.client+" "+(h.receivedAt?"yes":"no"))')"
 check "sync oversize body" 413 "$(node -e 'process.stdout.write(JSON.stringify({host:"big",at:"x",lastPushTs:null,sets:{},client:"x".repeat(70000)}))' | code -X POST "${AUTH[@]}" "${JSONH[@]}" --data-binary @- "$URL/sync/status")"
 check "sync oversize host not stored" 1 "$(curl -s "${AUTH[@]}" "$URL/sync/hosts" | node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(0,"utf8")).hosts.length))')"
+# the shared contract sample (packages/api-types/fixtures/sync-report.json; the Rust bak round-trips the same file)
+FIXTURE=../../packages/api-types/fixtures/sync-report.json
+check "sync POST contract fixture" 200 "$(code -X POST "${AUTH[@]}" "${JSONH[@]}" --data-binary @"$FIXTURE" "$URL/sync/status")"
+check "sync contract fixture stored" "bak/3 9 3" "$(curl -s "${AUTH[@]}" "$URL/sync/hosts" | node -e 'const j=JSON.parse(require("fs").readFileSync(0,"utf8"));const h=j.hosts.find(h=>h.host==="workstation-1");process.stdout.write([h.client,Object.keys(h.sets).length,h.unpushedRepos.length].join(" "))')"
 check "sync POST accepts the history set" 200 "$(code -X POST "${AUTH[@]}" "${JSONH[@]}" --data '{"host":"laptop-1","at":"2026-11-17T10:00:00Z","lastPushTs":null,"sets":{"history":{"lastRunTs":1763373000,"lastRc":0,"snapshots":2,"sizeBytes":10485760}}}' "$URL/sync/status")"
 check "sync history set is stored" 10485760 "$(curl -s "${AUTH[@]}" "$URL/sync/hosts" | node -e 'const j=JSON.parse(require("fs").readFileSync(0,"utf8"));process.stdout.write(String(j.hosts.find(h=>h.host==="laptop-1").sets.history.sizeBytes))')"
 stop_server
