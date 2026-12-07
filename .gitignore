@@ -3,3 +3,6 @@ node_modules/
 .dev.vars
 .env*
 *.age
+
+# Itti local agent memory (never committed)
+.notes/
