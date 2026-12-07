@@ -1,0 +1,62 @@
+# Tests and clippy for the apps/agent cargo workspace (bak, boot-agent, boot-core). restic is installed so the bak
+# integration tests (crates/bak/tests/integration.rs) run instead of skipping.
+name: agent-ci
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/agent/**'
+      - '.github/workflows/agent-ci.yml'
+  pull_request:
+    paths:
+      - 'apps/agent/**'
+      - '.github/workflows/agent-ci.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/agent
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # rustup ships with the runner image; no third-party action
+      - name: Install the Rust toolchain
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal --component clippy --no-self-update
+          rustup default stable
+          rustc --version
+
+      - name: Install restic
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends restic
+          restic version
+
+      - name: Test
+        run: |
+          set -euo pipefail
+          cargo test --locked
+
+      - name: Clippy
+        run: |
+          set -euo pipefail
+          cargo clippy --locked --all-targets -- -D warnings

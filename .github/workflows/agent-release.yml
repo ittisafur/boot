@@ -1,0 +1,169 @@
+# Static musl builds of `bak` and `boot-agent` (apps/agent cargo workspace).
+#   tag push `agent-vX.Y.Z`: test, build, check, then publish a GitHub release with
+#     bak-x86_64-linux-musl, boot-agent-x86_64-linux-musl and SHA256SUMS.
+#     The tag must equal `[workspace.package] version` in apps/agent/Cargo.toml.
+#   workflow_dispatch: dry run. The same test, build and checks; the files are kept as a workflow artifact and no
+#     release is created.
+name: agent-release
+
+on:
+  push:
+    tags: ['agent-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  TARGET: x86_64-unknown-linux-musl
+  ARTIFACT: agent-release-dist
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/agent
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # rustup ships with the runner image: no third-party action between the source and the released binaries
+      - name: Install the Rust toolchain
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal --target "$TARGET" --no-self-update
+          rustup default stable
+          rustc --version
+
+      - name: Install musl-tools and restic
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends musl-tools restic
+          musl-gcc --version | head -n1
+          restic version
+
+      - name: Read the workspace version
+        id: version
+        run: |
+          set -euo pipefail
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::[workspace.package] version '$version' is not plain X.Y.Z"
+            exit 1
+          fi
+          # both binaries must inherit it (version.workspace = true)
+          for pkg in bak boot-agent; do
+            got="$(cargo metadata --no-deps --locked --format-version 1 | jq -r --arg p "$pkg" '.packages[] | select(.name == $p) | .version')"
+            if [ "$got" != "$version" ]; then
+              echo "::error::package $pkg has version '$got', workspace has '$version'"
+              exit 1
+            fi
+          done
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "workspace version: $version"
+
+      - name: Check the tag against the workspace version
+        if: github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$TAG" != "agent-v$VERSION" ]; then
+            echo "::error::tag '$TAG' does not match the workspace version (expected 'agent-v$VERSION')"
+            exit 1
+          fi
+          echo "tag $TAG matches"
+
+      - name: Test (host)
+        run: |
+          set -euo pipefail
+          cargo test --locked
+
+      - name: Build (musl, release)
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --target "$TARGET" -p bak -p boot-agent
+
+      - name: Check the binaries and write SHA256SUMS
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          rm -rf dist
+          mkdir dist
+          for bin in bak boot-agent; do
+            src="target/$TARGET/release/$bin"
+            desc="$(file -b "$src")"
+            echo "$bin: $desc"
+            if ! grep -Eq 'statically linked|static-pie linked' <<<"$desc"; then
+              echo "::error::$bin is not statically linked"
+              exit 1
+            fi
+            got="$("$src" --version)"
+            if [ "$got" != "$bin $VERSION" ]; then
+              echo "::error::$bin --version printed '$got', expected '$bin $VERSION'"
+              exit 1
+            fi
+            install -m 0755 "$src" "dist/$bin-x86_64-linux-musl"
+          done
+          (cd dist && sha256sum bak-x86_64-linux-musl boot-agent-x86_64-linux-musl > SHA256SUMS && sha256sum -c SHA256SUMS)
+          echo "SHA256SUMS:"
+          cat dist/SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: apps/agent/dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read # gh run download: the files tested and built by the build job
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - name: Fetch the build output
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" --name "$ARTIFACT" --dir dist
+          cd dist
+          sha256sum -c SHA256SUMS
+          ls -l
+
+      - name: Create the release
+        run: |
+          set -euo pipefail
+          {
+            echo "Static x86_64 musl builds of \`bak\` and \`boot-agent\` $VERSION, from commit $GITHUB_SHA."
+            echo
+            echo "Pin them in the dotfiles (\`install/bak-release.env\`): \`BAK_RELEASE_VERSION=$VERSION\` and the two digests below."
+            echo
+            echo '```'
+            cat dist/SHA256SUMS
+            echo '```'
+          } > notes.md
+          gh release create "$TAG" \
+            dist/bak-x86_64-linux-musl dist/boot-agent-x86_64-linux-musl dist/SHA256SUMS \
+            --verify-tag --title "bak and boot-agent $VERSION" --notes-file notes.md

@@ -211,6 +211,31 @@ Chrome's `Local State` and Firefox's `profiles.ini`. Corrupt input is skipped, n
 `BOOT_AGENT_ALLOW_URL_OVERRIDE=1` lifts that for tests. Other overrides: `BOOT_URL`, `BOOT_AGENT_RECIPIENT_FILE`,
 `BOOT_AGENT_TOKEN_FILE`, `BAK_STATE_DIR`.
 
+### Releases (bak and boot-agent)
+
+[`.github/workflows/agent-release.yml`](../.github/workflows/agent-release.yml) builds both binaries statically for
+`x86_64-unknown-linux-musl`. A push of a tag `agent-vX.Y.Z` runs `cargo test --locked`, the musl build, and checks that
+the tag equals `[workspace.package] version` in [`apps/agent/Cargo.toml`](../apps/agent/Cargo.toml), that `file`
+reports both binaries as static, and that `--version` prints that version. Then it publishes a GitHub release with
+`bak-x86_64-linux-musl`, `boot-agent-x86_64-linux-musl` and `SHA256SUMS` (also printed in the build log). Running
+the workflow by hand (`workflow_dispatch`) is a dry run: the same steps, the files are kept as a workflow artifact,
+and no release is created.
+
+```sh
+# 1. bump [workspace.package] version in apps/agent/Cargo.toml, run cargo build so Cargo.lock follows (CI uses
+#    --locked), commit both, push main
+git tag agent-v0.2.0 && git push origin agent-v0.2.0      # 2. the workflow tests, builds and publishes
+# 3. in the dotfiles repo, install/bak-release.env: BAK_RELEASE_VERSION=0.2.0 and the two digests from SHA256SUMS
+#    (BAK_RELEASE_SHA256_BAK, BAK_RELEASE_SHA256_AGENT), then commit and push
+```
+
+The dotfiles installer (`93-backup.sh` tier 1 for `bak`, `95-boot-agent.sh` for `boot-agent`) downloads the pinned
+assets, refuses any whose sha256 differs from the pin, and installs `bak` as `~/.local/libexec/bak/bak`. No Worker
+deploy is needed: `bootstrap.sh` clones the dotfiles and reads the pin from the checkout. Undo on a machine:
+`rm ~/.local/libexec/bak/bak`; the `bak` shim then falls back to the bash `bak-sh`.
+[`.github/workflows/agent-ci.yml`](../.github/workflows/agent-ci.yml) runs the tests (with restic installed, so the
+`bak` integration tests run) and `cargo clippy -- -D warnings` on every change under `apps/agent`.
+
 ## Use
 
 `secrets-export` and `boot-otp-setup` are scripts in the

@@ -176,6 +176,19 @@ then open Tabs.
 Agent: `cd apps/agent && cargo run -p boot-agent -- tabs-json --stage <dir>` prints the tabs found under a copy of the browser
 profile directories (`<dir>/.config/google-chrome/...`, `<dir>/.mozilla/firefox/...`), with no network access.
 
+## Releases (bak and boot-agent)
+
+Bump `[workspace.package] version` in [`apps/agent/Cargo.toml`](apps/agent/Cargo.toml) (and let `cargo build`
+update `Cargo.lock`), commit, then tag and push `agent-vX.Y.Z`.
+[`agent-release.yml`](.github/workflows/agent-release.yml) tests, checks that the tag matches the version, and
+publishes static musl builds (`bak-x86_64-linux-musl`, `boot-agent-x86_64-linux-musl`) with `SHA256SUMS`. Running it
+by hand (`workflow_dispatch`) is a dry run that keeps the files as a workflow artifact and creates no release. Then
+copy the version and the two digests into the dotfiles pin `install/bak-release.env` (`BAK_RELEASE_VERSION`,
+`BAK_RELEASE_SHA256_BAK`, `BAK_RELEASE_SHA256_AGENT`); the installer (`93-backup.sh` tier 1, `95-boot-agent.sh`)
+downloads and sha256-verifies them, `bak` into `~/.local/libexec/bak/bak`. No Worker deploy is needed. Undo:
+`rm ~/.local/libexec/bak/bak` and the `bak` shim falls back to the bash `bak-sh`. Details in
+[docs/OPERATIONS.md](docs/OPERATIONS.md#releases-bak-and-boot-agent).
+
 ## More
 
 - [docs/OPERATIONS.md](docs/OPERATIONS.md): the full protocol and operator reference.
