@@ -1,0 +1,11 @@
+[package]
+name = "bak"
+description = "PC-side backup runner for boot (placeholder)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "bak"
+path = "src/main.rs"

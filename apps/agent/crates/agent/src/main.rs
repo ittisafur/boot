@@ -2,6 +2,7 @@ use anyhow::{bail, Context, Result};
 use boot_agent::browse::client::{resolve_base_url, Client, HttpClient, ListItem};
 use boot_agent::browse::{crypto, push};
 use boot_agent::tabs::{self, BrowseTabsDoc};
+use boot_core::env::{default_host, env_path, home, sanitize_host, state_dir};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
@@ -41,42 +42,12 @@ enum Cmd {
     },
 }
 
-fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
-}
-
-fn env_path(var: &str, default: impl FnOnce() -> PathBuf) -> PathBuf {
-    std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(default)
-}
-
 fn recipient_path() -> PathBuf {
     env_path("BOOT_AGENT_RECIPIENT_FILE", || home().join(".tokens/.browse_recipient"))
 }
 
 fn token_path() -> PathBuf {
     env_path("BOOT_AGENT_TOKEN_FILE", || home().join(".tokens/.boot"))
-}
-
-fn state_dir() -> PathBuf {
-    env_path("BAK_STATE_DIR", || home().join(".local/state/bak"))
-}
-
-/// Hostname restricted to the object-key charset.
-fn default_host() -> String {
-    let raw = std::fs::read_to_string("/proc/sys/kernel/hostname")
-        .or_else(|_| std::fs::read_to_string("/etc/hostname"))
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .or_else(|| std::env::var("HOSTNAME").ok())
-        .unwrap_or_else(|| "pc".into());
-    sanitize_host(&raw)
-}
-
-fn sanitize_host(s: &str) -> String {
-    let h: String = s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '-' }).collect();
-    let h = h.trim_matches('.').replace("..", "-");
-    if h.is_empty() { "pc".into() } else { h.chars().take(64).collect() }
 }
 
 /// Used for --dry-run: any network use is a bug.

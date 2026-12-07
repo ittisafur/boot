@@ -184,7 +184,10 @@ Keys: `tabs/<host>/<YYYY-MM-DD>/<HH>.json.age` (hourly, written by `boot-agent b
 
 ## boot-agent
 
-[`apps/agent`](../apps/agent) is a Rust CLI run from the backup schedule on each PC.
+[`apps/agent/crates/agent`](../apps/agent/crates/agent) is a Rust CLI run from the backup schedule on each PC. It is one
+member of the [`apps/agent`](../apps/agent) cargo workspace; the host-pinned HTTP client and the env/path helpers live
+in [`crates/core`](../apps/agent/crates/core) (`boot-core`), shared with `bak` ([`crates/bak`](../apps/agent/crates/bak)).
+Build with `cd apps/agent && cargo build --release --locked`; the binaries land in `apps/agent/target/release/`.
 
 | Command | What it does |
 |---|---|
@@ -225,7 +228,7 @@ saved bearer only to the pinned HTTPS host. Then it clones the dotfiles and runs
 pnpm install --frozen-lockfile && pnpm typecheck
 pnpm --filter ./packages/otp test                    # clientKey + PBKDF2 unit assertions
 pnpm --filter ./apps/web selftest                    # browse crypto, key validation, grouping
-(cd apps/agent && cargo test --locked)               # parsers, age, push/GC against a mock server
+(cd apps/agent && cargo test --locked --workspace)   # parsers, age, push/GC, HTTP client against a mock server
 bash apps/boot-worker/scripts/test-local.sh          # wrangler dev --local with test-only values; asserts the OTP gate and every route family
 node apps/boot-worker/scripts/totp.mjs <BASE32_SEED> # current code for a seed (or $TOTP_SECRET)
 pnpm --filter boot-web dev                           # web UI in mock mode on http://localhost:3000

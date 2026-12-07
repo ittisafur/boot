@@ -1,0 +1,17 @@
+[package]
+name = "boot-core"
+description = "Shared pieces of the boot PC-side tools: the pinned boot-worker HTTP client and env/path helpers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "boot_core"
+path = "src/lib.rs"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+reqwest.workspace = true

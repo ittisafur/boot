@@ -118,7 +118,7 @@ isolate and best effort; a zone rate-limiting rule on the public paths does the 
 |---|---|
 | [`apps/boot-worker`](apps/boot-worker) | Hono Worker: routes, default-deny auth, `OtpGuard` Durable Object; `scripts/` holds the local test suite and TOTP / hash helpers |
 | [`apps/web`](apps/web) | Next.js on OpenNext: password + TOTP login, sync dashboard, tabs and history views, PWA, mock mode |
-| [`apps/agent`](apps/agent) | Rust `boot-agent`: Chromium SNSS and Firefox mozLz4 session parsers, profile names, age encryption, upload and retention |
+| [`apps/agent`](apps/agent) | Rust cargo workspace: [`crates/agent`](apps/agent/crates/agent) is `boot-agent` (Chromium SNSS and Firefox mozLz4 session parsers, profile names, age encryption, upload and retention); [`crates/core`](apps/agent/crates/core) holds the host-pinned HTTP client and env helpers; [`crates/bak`](apps/agent/crates/bak) is the `bak` backup tool (placeholder) |
 | [`apps/installer`](apps/installer) | mirror of the stage-0 `bootstrap.sh`; the source of truth is the dotfiles repo |
 | [`packages/otp`](packages/otp) | TOTP, base32, client-key normalisation (IPv4, IPv6 /64), backup-phrase hashing, PBKDF2 |
 | [`packages/api-types`](packages/api-types) | request/response contract shared by both Workers and the clients |
@@ -131,7 +131,7 @@ pnpm install --frozen-lockfile
 pnpm typecheck                                # tsc --noEmit in every package
 pnpm --filter ./packages/otp test             # clientKey (IPv4, IPv6 /64, mapped, malformed) and PBKDF2
 pnpm --filter ./apps/web selftest             # age round trip, key and identity validation, grouping, date ranges
-(cd apps/agent && cargo test --locked)        # parsers on synthetic and truncated files, age, upload + retention against a mock server
+(cd apps/agent && cargo test --locked --workspace) # parsers on synthetic and truncated files, age, upload + retention against a mock server
 bash apps/boot-worker/scripts/test-local.sh   # wrangler dev --local with test-only secrets, 200 HTTP assertions
 ```
 
@@ -173,7 +173,7 @@ Unlock page (a throwaway key the dev server generates on first use, see
 [`apps/web/lib/browse-server.ts`](apps/web/lib/browse-server.ts); it protects nothing and changes on every restart),
 then open Tabs.
 
-Agent: `cd apps/agent && cargo run -- tabs-json --stage <dir>` prints the tabs found under a copy of the browser
+Agent: `cd apps/agent && cargo run -p boot-agent -- tabs-json --stage <dir>` prints the tabs found under a copy of the browser
 profile directories (`<dir>/.config/google-chrome/...`, `<dir>/.mozilla/firefox/...`), with no network access.
 
 ## More
