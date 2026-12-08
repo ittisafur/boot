@@ -27,6 +27,10 @@ pub struct Call<'a> {
     pub kill_after: Option<Duration>,
     /// Descriptors the restic child inherits (a held flock, like bash's `exec 8>`).
     pub inherit_fds: Vec<std::os::fd::RawFd>,
+    /// Working directory (`repair packs` saves its backup copies of the damaged packs there).
+    pub current_dir: Option<PathBuf>,
+    /// `nice -n 19 ionice -c3` (long local reads such as `check --read-data`).
+    pub low_priority: bool,
 }
 
 impl<'a> Call<'a> {
@@ -41,7 +45,17 @@ impl<'a> Call<'a> {
             merged: false,
             kill_after: Some(Duration::from_secs(10)),
             inherit_fds: Vec::new(),
+            current_dir: None,
+            low_priority: false,
         }
+    }
+    pub fn current_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.current_dir = Some(dir.into());
+        self
+    }
+    pub fn low_priority(mut self) -> Self {
+        self.low_priority = true;
+        self
     }
     pub fn kill_after(mut self, k: Option<Duration>) -> Self {
         self.kill_after = k;
@@ -93,6 +107,12 @@ impl Restic {
         }
         if c.merged {
             r = r.merged();
+        }
+        if let Some(d) = &c.current_dir {
+            r = r.current_dir(d);
+        }
+        if c.low_priority {
+            r = r.low_priority();
         }
         for (k, v) in &self.env {
             r = r.env(k, v);

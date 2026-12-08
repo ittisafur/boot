@@ -42,7 +42,9 @@ impl T {
             .env("RESTIC_CACHE_DIR", self.p("cache"))
             .env("BAK_BROWSE", "0")
             .env("BACKUP_PUSH_IN_VM", "1")
-            .env("BAK_PUSH_BACKOFF", "0");
+            .env("BAK_PUSH_BACKOFF", "0")
+            // the verify gate runs the real `check --read-data` before every push that has something new
+            .env("BAK_VERIFY_MIN_INTERVAL", "0");
         c
     }
     fn bak(&self, args: &[&str]) -> Output {
@@ -262,7 +264,7 @@ sub=$1; [ "$sub" = --no-lock ] && sub=$2
 case $sub in
 snapshots) case " $* " in *" --tag works "*) echo '[{{"id":"{id}","tags":["works"]}}]' ;; *) echo '[]' ;; esac ;;
 cat) echo '{{"chunker_polynomial":"1"}}' ;;
-copy) trap 'echo got-term >"{d}/term"; exit 143' TERM; : >"{d}/copying"; sleep 30 & wait; exit 0 ;;
+copy) trap 'echo got-term >"{d}/term"; exit 143' TERM; : >"{d}/copying"; sleep 30 2>/dev/null & wait; exit 0 ;;
 esac
 exit 0
 "#,
@@ -275,6 +277,7 @@ exit 0
         .cmd(Path::new(BAK))
         .env("BAK_RESTIC", d.join("restic"))
         .env("RESTIC_PASSWORD_FILE", t.p("tokens/.restic_password"))
+        .env("BAK_VERIFY", "0") // the stub has no snapshot files: the gate would hold the copy
         .arg("push")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

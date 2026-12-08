@@ -165,7 +165,7 @@ dashboard marks a set stale after its own limit (3 h for learnings and tabs, 36 
 media, 14 d for browser profiles, which are only copied while the browser is closed).
 
 `bak` is being ported from bash (dotfiles, now `bak-sh`) to Rust in [`crates/bak`](../apps/agent/crates/bak). The
-Rust binary handles `push`, `report [--dry-run]`, `pending-bytes` and `shutdown-push` (client `bak/3`; bash sends
+Rust binary handles `push`, `report [--dry-run]`, `pending-bytes`, `shutdown-push`, `verify` and `heal` (client `bak/3`; bash sends
 `bak/2`) and execs `$BAK_SH` with `BAK_SH_FALLBACK=1` for every other command. Both use the same state files and
 flock files. The Rust side is stricter: `BAK_STATUS_URL` may only be `https://boot.ittisafur.com/sync/status`,
 `BAK_SH` and `BAK_RESTIC` must be absolute paths, `BAK_KEEP_<TAG>` may only hold `--keep-*` pairs, an invalid number
@@ -174,6 +174,67 @@ warns and uses the default, and a timeout of `0` means none (as with `timeout 0`
 the Rust types round-trip it and `apps/boot-worker/scripts/test-local.sh` POSTs it.
 
 These reports are plaintext metadata (hostnames, timestamps, sizes, repo paths); nothing in them is secret.
+
+### Damaged backup data (`bak verify`, `bak heal`)
+
+The machine has no ECC memory, so restic has written blobs that were already corrupt in RAM. It has happened twice:
+
+- **Wrong content, valid encryption.** `restic copy` uploads these, and only `check --read-data` or prune notices.
+  This is how the 2026-11-17 blob reached R2.
+- **Broken encryption.** The copy then fails the same way every time. On 2026-12-08 this blocked the `works` tag
+  until it was repaired.
+
+`bak verify` reads every blob in the local repo (`restic check --read-data`, at low priority; 5 GB takes about 15 s).
+
+| Exit code | Meaning |
+|---|---|
+| 0 | clean |
+| 1 | damaged; the pack and blob ids are printed |
+| 2 | could not run, for example because a backup holds a tag lock |
+
+On success it writes `last-verify.ts`. It always writes `verify.rc`.
+
+`bak heal` waits for every tag lock and `lock-remote`, then:
+
+1. verifies;
+2. copies each damaged pack into `<state>/quarantine/<timestamp>/` (never deleted; restic also leaves its own
+   `pack-<id>` copy there);
+3. runs `restic repair packs`, which keeps every intact blob;
+4. backs up the affected files again from disk, under the tag `heal`. If a file is unchanged, its missing blobs come
+   back and the old snapshots are whole again;
+5. for files that are gone or changed on disk, restores them from the R2 snapshot that holds them and backs that up
+   (`BAK_HEAL_REMOTE=0` turns this off);
+6. runs `restic repair snapshots --forget` only for snapshots that still miss data. Those files are lost, and only
+   those;
+7. forgets the `heal` snapshots and verifies again.
+
+It writes `<state>/heal-<timestamp>.log` and sends one notification that names any lost file.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | nothing lost |
+| 1 | files lost, or data still damaged |
+| 2 | could not run |
+
+A damaged directory listing (tree blob) can't be rebuilt; heal reports it lost as `dir/`.
+
+`bak push` uses both:
+
+- It verifies before copying anything new, so a corrupt blob is not uploaded to R2.
+- A copy that fails with a corruption error (`ciphertext verification failed`, `hash mismatch`, `Detected data
+  corruption`) is not retried. Push runs `heal` once and retries that tag.
+- The other tags keep pushing either way.
+
+| Setting | Default | Effect |
+|---|---|---|
+| `BAK_VERIFY` | `1` | `0` turns verification off |
+| `BAK_VERIFY_MIN_INTERVAL` | `3600` | at most one verify per interval; new snapshots wait for the next one |
+| `BAK_HEAL` | `1` | `0` only notifies |
+| `BAK_HEAL_REMOTE` | `1` | `0` turns off healing from R2 |
+| `BAK_HEAL_LOCK_WAIT` | `3600` s | how long heal waits for the locks |
+
+Repeated damage points at hardware. Run memtest86+, test with XMP/DOCP off, and run `sudo btrfs scrub start -B
+/home`.
 
 ## Browse store (tabs and history)
 

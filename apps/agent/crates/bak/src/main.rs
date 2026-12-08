@@ -1,12 +1,16 @@
 //! `bak`: local-first restic backups. Rust port of the bash `bak` (dotfiles), one command at a time. Ported here:
-//! `push`, `report [--dry-run]`, `pending-bytes`, `shutdown-push`. Everything else is handed to the bash
-//! implementation named by `BAK_SH` (with `BAK_SH_FALLBACK=1`, so the dotfiles shim cannot bounce it back here).
+//! `push`, `report [--dry-run]`, `pending-bytes`, `shutdown-push`, and the Rust-only `verify` (local
+//! `check --read-data`) and `heal` (repair damaged local data from the sources, then the remote). Everything else is
+//! handed to the bash implementation named by `BAK_SH` (with `BAK_SH_FALLBACK=1`, so the dotfiles shim cannot bounce
+//! it back here).
 //! Same state files, formats, flock files, messages and exit codes as bash.
 mod ctx;
+mod heal;
 mod pending;
 mod push;
 mod report;
 mod tagcache;
+mod verify;
 
 use boot_core::config::{env_file_path, hostname, Config, Env};
 use ctx::{Ctx, Hooks};
@@ -71,7 +75,7 @@ fn main() {
     }
     // a non-UTF-8 subcommand is never one of ours: it goes to bash as-is
     let cmd = args.first().map(|a| a.to_string_lossy().into_owned()).unwrap_or_else(|| "help".to_string());
-    let ported = args.first().and_then(|a| a.to_str()).is_some_and(|c| matches!(c, "push" | "report" | "pending-bytes" | "shutdown-push"));
+    let ported = args.first().and_then(|a| a.to_str()).is_some_and(|c| matches!(c, "push" | "report" | "pending-bytes" | "shutdown-push" | "verify" | "heal"));
     let mut cfg = Config::new(load_env(), hostname);
     refuse_self_bak_sh(&mut cfg);
     if !ported {
@@ -97,6 +101,8 @@ fn main() {
         "report" => report::cmd_report(&mut ctx, &rest).unwrap_or_else(|e| die(e)),
         "pending-bytes" => pending::cmd_pending_bytes(&mut ctx).unwrap_or_else(|e| die(e)),
         "shutdown-push" => pending::cmd_shutdown_push(&mut ctx).unwrap_or_else(|e| die(e)),
+        "verify" => verify::cmd_verify(&mut ctx).unwrap_or_else(|e| die(e)),
+        "heal" => heal::cmd_heal(&mut ctx).unwrap_or_else(|e| die(e)),
         _ => unreachable!(),
     };
     std::process::exit(rc);

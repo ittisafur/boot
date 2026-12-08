@@ -7,6 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::{Duration, UNIX_EPOCH};
 
 const STUB: &str = r#"#!/bin/sh
 D='@D@'
@@ -24,7 +25,8 @@ snapshots)
   if [ -f "$f" ]; then cat "$f"; else echo '[]'; fi ;;
 copy)
   n=$(cat "$D/copy-n" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" >"$D/copy-n"
-  if [ "$n" -le "$(cat "$D/copy-fails" 2>/dev/null || echo 0)" ]; then echo "copy failed" >&2; exit 1; fi ;;
+  if [ "$n" -le "$(cat "$D/copy-fails" 2>/dev/null || echo 0)" ]; then
+    if [ -f "$D/copy-err" ]; then cat "$D/copy-err" >&2; else echo "copy failed" >&2; fi; exit 1; fi ;;
 cat)
   if [ "$RESTIC_REPOSITORY" = "$LOCAL" ]; then p=$(cat "$D/poly-local" 2>/dev/null)
   else
@@ -122,6 +124,8 @@ impl Fx {
         .map(|(k, v)| (k.to_string(), v.to_string_lossy().into_owned()))
         .collect();
         m.insert("BAK_PUSH_BACKOFF".into(), "30".into());
+        // the verify gate has its own tests; elsewhere the stub would have to answer `check`
+        m.insert("BAK_VERIFY".into(), "0".into());
         m.extend(self.extra.iter().cloned());
         let cfg = Config::new(Env::from_map(m), || "testhost".into());
         let (online, vm, notes, sleeps) = (self.online.clone(), self.in_vm.clone(), self.notes.clone(), self.sleeps.clone());
@@ -160,7 +164,7 @@ fn push_tag_ok_copies_latest_and_marks_listed_ids() {
     let (a, b, c) = (id('a'), id('b'), id('c'));
     fx.tag_snaps("works", &[a.clone(), b.clone(), c.clone()], &c);
     let ctx = fx.ready_ctx();
-    assert_eq!(push_tag(&ctx, "works"), OK);
+    assert_eq!(push_tag(&ctx, "works", None), OK);
     let copies = fx.copies();
     assert_eq!(copies.len(), 1);
     let r = fx.root();
@@ -180,7 +184,7 @@ fn only_latest_is_copied_and_only_ids_up_to_it_are_marked() {
     // c was made after the latest-id read: listed but newer than the latest that gets copied
     fx.tag_snaps("tabs", &[a.clone(), b.clone(), c.clone()], &b);
     let ctx = fx.ready_ctx();
-    assert_eq!(push_tag(&ctx, "tabs"), OK);
+    assert_eq!(push_tag(&ctx, "tabs", None), OK);
     assert!(fx.copies()[0].ends_with(&format!(" {b}")));
     assert_eq!(fx.pushed(), format!("{z}\n{a}\n{b}\n"), "sorted, unique, c stays pending");
 }
@@ -192,7 +196,7 @@ fn fail_then_ok_backs_off() {
     fx.tag_snaps("media", &[id('a')], &id('a'));
     fx.file("copy-fails", "2");
     let ctx = fx.ready_ctx();
-    assert_eq!(push_tag(&ctx, "media"), OK);
+    assert_eq!(push_tag(&ctx, "media", None), OK);
     assert_eq!(fx.copies().len(), 3);
     assert!(fx.copies()[0].ends_with(&format!("|copy --retry-lock 5m {}", id('a'))), "no --limit-upload when 0");
     assert_eq!(*fx.sleeps.borrow(), vec![30, 60]);
@@ -205,7 +209,7 @@ fn gives_up_after_retries() {
     fx.tag_snaps("media", &[id('a')], &id('a'));
     fx.file("copy-fails", "9");
     let ctx = fx.ready_ctx();
-    assert_eq!(push_tag(&ctx, "media"), FAILED);
+    assert_eq!(push_tag(&ctx, "media", None), FAILED);
     assert_eq!(fx.copies().len(), 3);
     assert_eq!(fx.pushed(), "");
 }
@@ -217,7 +221,7 @@ fn offline_mid_way_is_rc2_without_retry() {
     fx.file("copy-fails", "1");
     let ctx = fx.ready_ctx();
     fx.online.set(false);
-    assert_eq!(push_tag(&ctx, "works"), OFFLINE);
+    assert_eq!(push_tag(&ctx, "works", None), OFFLINE);
     assert_eq!(fx.copies().len(), 1);
     assert!(fx.sleeps.borrow().is_empty());
     assert_eq!(fx.pushed(), "");
@@ -229,17 +233,17 @@ fn listing_failed_is_rc3_and_never_empty() {
     fx.tag_snaps("works", &[id('a')], &id('a'));
     fx.file("fail-snapshots", "");
     let ctx = fx.ready_ctx();
-    assert_eq!(push_tag(&ctx, "works"), LISTING_FAILED);
+    assert_eq!(push_tag(&ctx, "works", None), LISTING_FAILED);
     std::fs::remove_file(fx.d.join("fail-snapshots")).unwrap();
     fx.file("fail-latest", "");
-    assert_eq!(push_tag(&ctx, "works"), LISTING_FAILED);
+    assert_eq!(push_tag(&ctx, "works", None), LISTING_FAILED);
     // unparsable output with rc 0 is a failed listing too, not "no snapshots"
     std::fs::remove_file(fx.d.join("fail-latest")).unwrap();
     fx.file("snaps-works.json", "garbage");
-    assert_eq!(push_tag(&ctx, "works"), LISTING_FAILED);
+    assert_eq!(push_tag(&ctx, "works", None), LISTING_FAILED);
     assert!(fx.copies().is_empty());
     // a tag with no snapshots at all is fine
-    assert_eq!(push_tag(&ctx, "home"), OK);
+    assert_eq!(push_tag(&ctx, "home", None), OK);
 }
 
 #[test]
@@ -522,7 +526,7 @@ fn unreadable_pushed_ids_fails_the_tag_and_is_left_alone() {
     let ctx = fx.ready_ctx();
     assert!(ctx.read_pushed().is_err());
     assert!(ctx.unpushed_ids().is_err());
-    assert_eq!(push_tag(&ctx, "works"), FAILED, "copied, but pushed.ids cannot be merged");
+    assert_eq!(push_tag(&ctx, "works", None), FAILED, "copied, but pushed.ids cannot be merged");
     std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(fx.pushed(), format!("{}\n", id('a')), "never rewritten from nothing");
     // missing is simply empty
@@ -551,4 +555,129 @@ fn pending_is_unknown_when_listing_or_pushed_ids_fail() {
         assert_eq!(crate::pending::pending_bytes(&mut ctx).unwrap(), None);
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
+}
+
+// ---------- damaged local data and the verify gate ----------
+
+/// restic's own lines from the two incidents (2026-12-08 ciphertext, 2026-11-17 plaintext hash).
+const CIPHERTEXT: &str = "Fatal: decrypting blob <data/e773884a> from pack 53f5fe71: ciphertext verification failed";
+const PLAINTEXT: &str = "Detected data corruption while saving blob 833926e7: hash mismatch";
+
+#[test]
+fn corruption_is_classified_from_restic_stderr() {
+    assert!(is_corruption(CIPHERTEXT));
+    assert!(is_corruption(PLAINTEXT));
+    assert!(is_corruption("Load(<data/53f5fe71>, 0, 0) failed: hash mismatch"));
+    assert!(is_corruption("read blob 833926e7 from 7f3a: wrong data returned, hash is 1b2c"));
+    assert!(is_corruption("copy: decrypting blob <data/aa> from pack bb: ciphertext too short"));
+    assert!(is_corruption(&format!("copying snapshot 1234 of [abcd]\n{CIPHERTEXT}\n")));
+    for transient in [
+        "copy failed",
+        "Fatal: unable to open repository at s3:https://x/b: Get \"https://x\": dial tcp: i/o timeout",
+        "unable to create lock in backend: repository is already locked by PID 1",
+        "Fatal: wrong password or no key found",
+        "",
+    ] {
+        assert!(!is_corruption(transient), "{transient}");
+    }
+    let err = format!("copying snapshot 1234\n{CIPHERTEXT}\nsome trailing line\n");
+    assert_eq!(corruption_line(err.as_bytes()), CIPHERTEXT);
+    assert_eq!(corruption_line(b"a\nb\n"), "b");
+}
+
+#[test]
+fn damaged_data_is_corrupt_at_once_without_retries() {
+    let fx = Fx::new();
+    fx.tag_snaps("works", &[id('a')], &id('a'));
+    fx.file("copy-fails", "9");
+    fx.file("copy-err", &format!("{CIPHERTEXT}\n"));
+    let ctx = fx.ready_ctx();
+    fx.online.set(false); // not even asked: damage is not a network problem
+    assert_eq!(push_tag(&ctx, "works", None), CORRUPT);
+    assert_eq!(fx.copies().len(), 1);
+    assert!(fx.sleeps.borrow().is_empty());
+    assert_eq!(fx.pushed(), "");
+}
+
+impl Fx {
+    /// `<local>/snapshots/<id>` written `age` seconds ago.
+    fn snap_file(&self, id: &str, age: u64) {
+        let dir = self.root().join("local/snapshots");
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = std::fs::File::create(dir.join(id)).unwrap();
+        f.set_modified(std::time::SystemTime::now() - Duration::from_secs(age)).unwrap();
+    }
+}
+
+#[test]
+fn gate_clears_only_snapshots_written_before_the_verify_or_already_pushed() {
+    let fx = Fx::new();
+    let (a, b, c, d) = (id('a'), id('b'), id('c'), id('d'));
+    fx.snap_file(&a, 600);
+    fx.snap_file(&b, 10);
+    fx.snap_file(&c, 600);
+    let ctx = fx.ready_ctx();
+    let cut = std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap() - Duration::from_secs(60);
+    let g = Gate { cutoff: Some(cut), hold: Hold::Wait, pushed: [c.clone()].into() };
+    assert!(g.cleared(&ctx, &a));
+    assert!(!g.cleared(&ctx, &b), "written after the verify started");
+    assert!(g.cleared(&ctx, &c), "already in R2");
+    assert!(!g.cleared(&ctx, &d), "no snapshot file: never assumed verified");
+    let never = Gate { cutoff: None, hold: Hold::Wait, pushed: HashSet::new() };
+    assert!(!never.cleared(&ctx, &a));
+    // what a held tag gets
+    assert_eq!(g.check(&ctx, "works", &a), None);
+    assert_eq!(g.check(&ctx, "works", &b), Some(WAITING));
+    assert_eq!(Gate { hold: Hold::Unverified, ..g }.check(&ctx, "works", &b), Some(FAILED));
+    assert_eq!(Gate { cutoff: None, hold: Hold::Damaged, pushed: HashSet::new() }.check(&ctx, "works", &b), Some(CORRUPT));
+}
+
+#[test]
+fn gate_holds_the_tag_without_copying_and_without_failing() {
+    let mut fx = Fx::new();
+    fx.set("BAK_VERIFY", "1");
+    let (a, b) = (id('a'), id('b'));
+    fx.tag_snaps("works", std::slice::from_ref(&a), &a);
+    fx.tag_snaps("tabs", std::slice::from_ref(&b), &b);
+    fx.file("snaps-all.json", &snaps_json(&[a.clone(), b.clone()]));
+    fx.snap_file(&a, 3600);
+    fx.snap_file(&b, 5);
+    // verified 10 min ago (after a, before b): not due again yet, so b waits and nothing runs `check`
+    std::fs::write(fx.state.join("last-verify.ts"), format!("{}\n", crate::ctx::now() - 600)).unwrap();
+    let mut ctx = fx.ctx();
+    assert_eq!(cmd_push(&mut ctx).unwrap(), 0);
+    assert!(!fx.calls().iter().any(|l| l.contains("|check")));
+    let copies = fx.copies();
+    assert_eq!(copies.len(), 1);
+    assert!(copies[0].ends_with(&a));
+    assert_eq!(fx.pushed(), format!("{a}\n"));
+    assert!(fx.notes.borrow().is_empty());
+}
+
+#[test]
+fn heal_disabled_reports_damage_once_per_6h_and_other_tags_still_push() {
+    let mut fx = Fx::new();
+    fx.set("BAK_HEAL", "0");
+    fx.tag_snaps("works", &[id('a')], &id('a'));
+    fx.tag_snaps("tabs", &[id('b')], &id('b'));
+    fx.file("copy-fails", "1");
+    fx.file("copy-err", &format!("{CIPHERTEXT}\n"));
+    let mut ctx = fx.ctx();
+    assert_eq!(cmd_push(&mut ctx).unwrap(), 1);
+    // tabs (before works in ALL_TAGS) hit the damage once; works still went
+    assert_eq!(fx.copies().len(), 2);
+    assert_eq!(fx.pushed(), format!("{}\n", id('a')));
+    let notes = fx.notes.borrow().clone();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].starts_with("bak: tabs backup data is damaged | Not copied to R2"), "{notes:?}");
+    assert!(notes[0].contains("bak heal"));
+    assert!(fx.state.join("corrupt-alert.ts").exists());
+    assert!(!fx.state.join("last-push.ts").exists());
+    assert!(fx.sleeps.borrow().is_empty());
+    // the next run within 6 h: same damage, no second notification
+    drop(ctx);
+    std::fs::remove_file(fx.d.join("copy-n")).unwrap();
+    let mut ctx = fx.ctx();
+    assert_eq!(cmd_push(&mut ctx).unwrap(), 1);
+    assert_eq!(fx.notes.borrow().len(), 1);
 }

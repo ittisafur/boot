@@ -25,7 +25,20 @@ copy)
     trap '' TERM   # ignored, also by the sleep below: a copy that takes its time to stop
     : >"$D/copying"; sleep 3; : >"$D/copy-done"
   fi
-  [ ! -f "$D/copy-fail" ] || { echo "copy failed" >&2; exit 1; } ;;
+  if [ -f "$D/copy-fail" ] || [ -f "$D/copy-fail-once" ]; then
+    rm -f "$D/copy-fail-once"
+    if [ -f "$D/copy-err" ]; then cat "$D/copy-err" >&2; else echo "copy failed" >&2; fi
+    exit 1
+  fi ;;
+check)
+  # `check --read-data` reports the damage in check-out as many times as check-bad says, then is clean; the
+  # structure check is always clean
+  n=$(cat "$D/check-bad" 2>/dev/null || echo 0)
+  case " $* " in *" --read-data "*) if [ "$n" -gt 0 ]; then echo $((n - 1)) >"$D/check-bad"; cat "$D/check-out"
+    echo "Fatal: repository contains errors"; exit 1; fi ;; esac
+  echo "no errors were found" ;;
+find) echo '[]' ;;
+list) [ ! -f "$D/blobs" ] || cat "$D/blobs" ;;
 cat) printf '{"chunker_polynomial":"3da3358b4dc173"}\n' ;;
 esac
 exit 0
@@ -104,9 +117,33 @@ impl T {
             .env("BAK_BROWSE", "0")
             .env("BACKUP_PUSH_IN_VM", "1")
             .env("BAK_STATUS_IN_VM", "1")
-            .env("BAK_PUSH_BACKOFF", "0");
+            .env("BAK_PUSH_BACKOFF", "0")
+            .env("BAK_VERIFY", "0");
         c
     }
+}
+
+impl T {
+    /// `<local>/snapshots/<id>` written `age` seconds ago (what the verify gate compares with last-verify.ts).
+    fn snap_file(&self, id: &str, age: u64) {
+        let dir = self.p("local/snapshots");
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = std::fs::File::create(dir.join(id)).unwrap();
+        f.set_modified(std::time::SystemTime::now() - Duration::from_secs(age)).unwrap();
+    }
+    fn checks(&self) -> usize {
+        self.calls().iter().filter(|l| l.contains("|check ")).count()
+    }
+    /// A `notify-send` on PATH that records its arguments.
+    fn notify_stub(&self) -> PathBuf {
+        let log = self.p("notify.log");
+        write_exe(&self.p("bin/notify-send"), &format!("#!/bin/sh\necho \"$*\" >>'{}'\n", log.display()));
+        log
+    }
+}
+
+fn now_s() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
 }
 
 fn flock_free(p: &Path) -> bool {
@@ -359,4 +396,218 @@ fn browse_hook_runs_only_after_a_push_that_moved_last_push() {
     let o = t.cmd().arg("push").output().unwrap();
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
     assert_eq!(hook_runs(), "agent browse-push\nhistory\n");
+}
+
+// ---------- damaged local data, the verify gate, heal ----------
+
+const CIPHERTEXT: &str = "Fatal: decrypting blob <data/e773884a> from pack 53f5fe71: ciphertext verification failed\n";
+
+#[test]
+fn damaged_data_is_not_retried() {
+    let t = T::new();
+    t.snaps(&[(&id('a'), "works", 10)]);
+    t.file("copy-fail", "");
+    t.file("copy-err", CIPHERTEXT);
+    let start = Instant::now();
+    let o = t.cmd().env("BAK_PUSH_BACKOFF", "30").env("BAK_HEAL", "0").arg("push").output().unwrap();
+    assert!(start.elapsed() < Duration::from_secs(20), "backed off: {}", text(&o));
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert_eq!(t.copies(), 1, "{}", text(&o));
+    let err = String::from_utf8_lossy(&o.stderr);
+    // restic's own line is passed on, then the verdict
+    assert!(err.contains(CIPHERTEXT), "{err}");
+    assert!(
+        err.contains("warn: push works: local data is damaged (Fatal: decrypting blob <data/e773884a> from pack 53f5fe71: ciphertext verification failed); not retrying"),
+        "{err}"
+    );
+    assert!(!err.contains("retrying in"), "{err}");
+    assert_eq!(t.state("pushed.ids"), "");
+    assert!(!t.p("state/last-push.ts").exists());
+}
+
+#[test]
+fn heal_disabled_notifies_critically_at_most_every_6h() {
+    let t = T::new();
+    let log = t.notify_stub();
+    t.snaps(&[(&id('a'), "works", 10), (&id('b'), "tabs", 10)]);
+    t.file("copy-fail-once", ""); // tabs goes first and hits the damage; works copies fine
+    t.file("copy-err", CIPHERTEXT);
+    let o = t.cmd().env("BAK_HEAL", "0").arg("push").output().unwrap();
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("damaged local data is not repaired (BAK_HEAL=0); run: bak heal"), "{}", text(&o));
+    assert!(!t.calls().iter().any(|l| l.contains("|repair ")));
+    assert_eq!(t.copies(), 2);
+    assert_eq!(t.state("pushed.ids"), format!("{}\n", id('a')));
+    let notes = std::fs::read_to_string(&log).unwrap();
+    assert!(notes.starts_with("-u critical bak: tabs backup data is damaged Not copied to R2"), "{notes}");
+    assert!(notes.contains("bak heal"), "{notes}");
+    assert!(t.p("state/corrupt-alert.ts").exists());
+    // damaged again within 6 h: no second notification
+    t.file("copy-fail-once", "");
+    let o = t.cmd().env("BAK_HEAL", "0").arg("push").output().unwrap();
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1);
+    // a clean push resets the throttle, like push-alert.ts
+    let o = t.cmd().env("BAK_HEAL", "0").arg("push").output().unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert!(!t.p("state/corrupt-alert.ts").exists());
+}
+
+/// `check --read-data` output for one damaged blob (restic 0.20 form, as verify parses it).
+fn damage(t: &T, times: u32) {
+    let (p, b) = (id('d'), id('e'));
+    t.file("check-out", &format!("pack {p} contains 1 errors: [blob {b}: decrypting blob {b} from pack {p} failed: ciphertext verification failed]\n"));
+    t.file("check-bad", &times.to_string());
+    t.file("blobs", &format!("data {b}\n")); // in the index after the repair: healed, nothing lost
+}
+
+#[test]
+fn verify_gate_runs_check_only_when_due_and_holds_unverified_tags() {
+    let t = T::new();
+    let (a, b) = (id('a'), id('b'));
+    let push = || t.cmd().env("BAK_VERIFY", "1").env("BAK_HEAL", "0").arg("push").output().unwrap();
+    let stamp = |age: u64| std::fs::write(t.p("state/last-verify.ts"), format!("{}\n", now_s() - age)).unwrap();
+
+    // verified a minute ago, the snapshot is older: no check, copied
+    t.snaps(&[(&a, "works", 10)]);
+    t.snap_file(&a, 600);
+    stamp(60);
+    let o = push();
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!((t.checks(), t.copies()), (0, 1), "{}", text(&o));
+
+    // a new snapshot within the interval: it waits (rc 0, no check, no copy)
+    std::fs::write(t.p("state/pushed.ids"), format!("{a}\n")).unwrap();
+    t.snaps(&[(&a, "works", 10), (&b, "works", 10)]);
+    t.file("latest-works.json", &format!(r#"[{{"id":"{b}","tags":["works"],"time":"2026-12-01T00:00:00Z"}}]"#));
+    t.snap_file(&b, 5);
+    stamp(60);
+    let o = push();
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert!(String::from_utf8_lossy(&o.stdout).contains("push works: waiting for verification"), "{}", text(&o));
+    assert_eq!((t.checks(), t.copies()), (0, 1), "{}", text(&o));
+    assert_eq!(t.state("pushed.ids"), format!("{a}\n"));
+
+    // the same snapshot once the last verify is older than the interval: check runs, then the copy
+    stamp(7200);
+    let o = push();
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!((t.checks(), t.copies()), (1, 2), "{}", text(&o));
+    let check = t.calls().into_iter().find(|l| l.contains("|check ")).unwrap();
+    assert!(check.starts_with(&format!("{}||check ", t.p("local").display())) && check.contains("--read-data"), "{check}");
+    assert!(t.state("pushed.ids").contains(&b));
+    let ts: u64 = t.state("last-verify.ts").trim().parse().unwrap();
+    assert!(now_s() - ts < 60, "stamped by the clean verify");
+
+    // nothing new: no check, even when the interval has passed
+    stamp(7200);
+    let o = push();
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(t.checks(), 1);
+
+    // BAK_VERIFY=0 never checks; never verified and something new: check right away
+    std::fs::remove_file(t.p("state/last-verify.ts")).unwrap();
+    std::fs::write(t.p("state/pushed.ids"), "").unwrap();
+    let o = t.cmd().arg("push").output().unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(t.checks(), 1);
+    std::fs::write(t.p("state/pushed.ids"), "").unwrap();
+    let o = push();
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(t.checks(), 2);
+}
+
+#[test]
+fn damage_found_by_verify_is_healed_before_anything_is_copied() {
+    let t = T::new();
+    let log = t.notify_stub();
+    t.snaps(&[(&id('a'), "works", 10)]);
+    t.snap_file(&id('a'), 600);
+    // push's verify and heal's first verify see the damage; after `repair packs` it is gone
+    damage(&t, 2);
+    let o = t.cmd().env("BAK_VERIFY", "1").arg("push").output().unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(out.contains("push: damaged local data, running heal") && out.contains("push: ok"), "{}", text(&o));
+    let calls = t.calls();
+    let at = |needle: &str| calls.iter().position(|l| l.contains(needle)).unwrap_or_else(|| panic!("no {needle}: {calls:#?}"));
+    assert!(calls[at("|repair packs ")].ends_with(&id('d')));
+    assert!(at("|repair packs ") < at("|copy "), "healed first, then copied: {calls:#?}");
+    assert_eq!(t.copies(), 1);
+    assert!(t.state("pushed.ids").contains(&id('a')));
+    // heal's own notification only (nothing lost); no damage alert
+    let notes = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(notes.contains("bak: healed damaged backup data") && !notes.contains("is damaged"), "{notes}");
+    assert!(!t.p("state/corrupt-alert.ts").exists());
+}
+
+#[test]
+fn damage_hit_by_the_copy_is_healed_and_the_tag_copied_again() {
+    let t = T::new();
+    t.notify_stub();
+    t.snaps(&[(&id('a'), "works", 10)]);
+    t.file("copy-fail-once", "");
+    t.file("copy-err", CIPHERTEXT);
+    damage(&t, 1);
+    let o = t.cmd().env("BAK_PUSH_BACKOFF", "30").arg("push").output().unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let calls = t.calls();
+    let copies: Vec<usize> = calls.iter().enumerate().filter(|(_, l)| l.contains("|copy ")).map(|(i, _)| i).collect();
+    let repair = calls.iter().position(|l| l.contains("|repair packs ")).unwrap_or_else(|| panic!("{calls:#?}"));
+    assert_eq!(copies.len(), 2, "{calls:#?}");
+    assert!(copies[0] < repair && repair < copies[1], "{calls:#?}");
+    assert!(t.state("pushed.ids").contains(&id('a')));
+    assert!(t.p("state/last-push.ts").exists());
+}
+
+#[test]
+fn damage_heal_cannot_fix_fails_the_tag_and_alerts_with_the_heal_log() {
+    let t = T::new();
+    let log = t.notify_stub();
+    t.snaps(&[(&id('a'), "works", 10), (&id('b'), "tabs", 10)]);
+    t.file("copy-fail", "");
+    t.file("copy-err", CIPHERTEXT);
+    damage(&t, 99);
+    let o = t.cmd().env("BAK_PUSH_BACKOFF", "30").arg("push").output().unwrap();
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    // both tags hit the damage; one heal for the run, so no copy after it
+    assert_eq!(t.copies(), 2, "{}", text(&o));
+    assert_eq!(t.calls().iter().filter(|l| l.contains("|repair packs ")).count(), 1);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("warn: push: heal could not repair the local repository"), "{}", text(&o));
+    let notes = std::fs::read_to_string(&log).unwrap();
+    let alert = notes.lines().find(|l| l.contains("backup data is damaged")).unwrap_or_else(|| panic!("{notes}"));
+    assert!(alert.starts_with("-u critical bak: tabs, works backup data is damaged Not copied to R2"), "{alert}");
+    assert!(alert.contains(&format!("Heal log: {}", t.p("state/heal-").display())), "{alert}");
+    assert!(!t.p("state/last-push.ts").exists());
+}
+
+#[test]
+fn verify_never_runs_while_a_backup_holds_its_tag_lock() {
+    if !Path::new("/usr/bin/flock").exists() {
+        return;
+    }
+    let t = T::new();
+    t.snaps(&[(&id('a'), "works", 10)]);
+    t.snap_file(&id('a'), 5);
+    let lock = t.p("state/lock-media");
+    std::fs::write(&lock, "").unwrap();
+    // -o: only flock itself holds the lock, so killing it frees the lock (sleep does not inherit it)
+    let mut holder = Command::new("flock").arg("-o").arg(&lock).args(["sleep", "30"]).spawn().unwrap();
+    let start = Instant::now();
+    while flock_free(&lock) {
+        assert!(start.elapsed() < Duration::from_secs(10), "holder never locked");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let o = t.cmd().env("BAK_VERIFY", "1").arg("push").output().unwrap();
+    let _ = holder.kill();
+    let _ = holder.wait();
+    // not verified, so not copied, but not a failure either: the next push verifies it
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(out.contains("push: a backup is running, verification waits for the next push"), "{}", text(&o));
+    assert!(out.contains("push works: waiting for verification"), "{}", text(&o));
+    assert_eq!((t.checks(), t.copies()), (0, 0));
+    let o = t.cmd().env("BAK_VERIFY", "1").arg("push").output().unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!((t.checks(), t.copies()), (1, 1), "{}", text(&o));
 }

@@ -229,6 +229,17 @@ pub struct Config {
     /// `BACKUP_PUSH_IN_VM=1` (not a BAK_ key: it never comes from the env file).
     pub push_in_vm: bool,
     pub allow_reupload: bool,
+    /// `BAK_VERIFY` (default 1; "0" disables): `bak push` runs a local `check --read-data` before copying anything
+    /// newer than the last clean verify.
+    pub verify: bool,
+    /// `BAK_VERIFY_MIN_INTERVAL` seconds between two verifies run by push (default 3600).
+    pub verify_min_interval: i64,
+    /// `BAK_HEAL` (default 1; "0" = notify only): push heals damaged local data it found.
+    pub heal: bool,
+    /// `BAK_HEAL_REMOTE` (default 1): heal may copy snapshots back from the remote for data the sources lost.
+    pub heal_remote: bool,
+    /// `BAK_HEAL_LOCK_WAIT` seconds heal waits for the tag and remote locks (default 3600, like `flock -w`).
+    pub heal_lock_wait: u64,
     /// `BAK_RESTIC`: restic binary override (tests; absolute paths only); else `restic` from PATH.
     pub restic_bin: Option<PathBuf>,
     /// BAK_RESTIC was set but relative: restic must not silently come from PATH instead.
@@ -275,6 +286,11 @@ impl Config {
             status_in_vm: env.is_one("BAK_STATUS_IN_VM"),
             push_in_vm: env.is_one("BACKUP_PUSH_IN_VM"),
             allow_reupload: env.is_one("BAK_PUSH_ALLOW_REUPLOAD"),
+            verify: env.get_or("BAK_VERIFY", "1") != "0",
+            verify_min_interval: num(&env, w, "BAK_VERIFY_MIN_INTERVAL", 3600),
+            heal: env.get_or("BAK_HEAL", "1") != "0",
+            heal_remote: env.get_or("BAK_HEAL_REMOTE", "1") != "0",
+            heal_lock_wait: num(&env, w, "BAK_HEAL_LOCK_WAIT", 3600),
             restic_bin: abs_path(&env, w, "BAK_RESTIC"),
             bak_sh: abs_path(&env, w, "BAK_SH"),
             restic_bin_refused: env.get("BAK_RESTIC").is_some_and(|p| !Path::new(p).is_absolute()),
@@ -436,6 +452,31 @@ mod tests {
         assert_eq!(c.push_timeout, Some(Duration::from_secs(120)));
         assert!(!c.browse && c.push_in_vm);
         assert_eq!(c.host, "named");
+    }
+
+    #[test]
+    fn verify_and_heal_settings() {
+        let c = Config::new(env(&[("HOME", "/h")]), String::new);
+        assert!(c.verify && c.heal && c.heal_remote);
+        assert_eq!((c.verify_min_interval, c.heal_lock_wait), (3600, 3600));
+        // empty is unset (`${VAR:-1}`); only "0" turns a switch off
+        let c = Config::new(
+            env(&[
+                ("HOME", "/h"),
+                ("BAK_VERIFY", "0"),
+                ("BAK_HEAL", "0"),
+                ("BAK_HEAL_REMOTE", ""),
+                ("BAK_VERIFY_MIN_INTERVAL", "60"),
+                ("BAK_HEAL_LOCK_WAIT", "5"),
+            ]),
+            String::new,
+        );
+        assert!(!c.verify && !c.heal && c.heal_remote);
+        assert_eq!((c.verify_min_interval, c.heal_lock_wait), (60, 5));
+        let c = Config::new(env(&[("HOME", "/h"), ("BAK_HEAL_REMOTE", "0"), ("BAK_VERIFY", "yes"), ("BAK_HEAL_LOCK_WAIT", "-1")]), String::new);
+        assert!(!c.heal_remote && c.verify);
+        assert_eq!(c.heal_lock_wait, 3600);
+        assert_eq!(c.warnings, vec!["invalid BAK_HEAL_LOCK_WAIT=-1, using default 3600"]);
     }
 
     #[test]

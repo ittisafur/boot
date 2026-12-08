@@ -96,6 +96,8 @@ pub struct Run {
     pub stdout_file: Option<std::fs::File>,
     /// Descriptors the child inherits (FD_CLOEXEC cleared in the child only), like a shell's `exec 8>file`.
     pub inherit_fds: Vec<std::os::fd::RawFd>,
+    /// `nice -n 19 ionice -c3`: the child runs at the lowest CPU priority and in the idle I/O class.
+    pub low_priority: bool,
 }
 
 impl Run {
@@ -110,7 +112,20 @@ impl Run {
             output: None,
             stdout_file: None,
             inherit_fds: Vec::new(),
+            low_priority: false,
         }
+    }
+
+    /// `nice -n 19 ionice -c3` for the child (best effort: a refused priority change does not stop it).
+    pub fn low_priority(mut self) -> Self {
+        self.low_priority = true;
+        self
+    }
+
+    /// The child's working directory.
+    pub fn current_dir(mut self, dir: impl AsRef<Path>) -> Self {
+        self.cmd.current_dir(dir);
+        self
     }
 
     /// Grace before SIGKILL once the timeout fired (None: TERM only, then wait).
@@ -189,16 +204,23 @@ impl Run {
             };
             self.cmd.stderr(stdio(self.stderr));
         }
-        if !self.inherit_fds.is_empty() {
+        if !self.inherit_fds.is_empty() || self.low_priority {
             use std::os::unix::process::CommandExt;
             let fds = self.inherit_fds.clone();
-            // SAFETY: only fcntl (async-signal-safe) runs between fork and exec.
+            let low = self.low_priority;
+            // SAFETY: only fcntl, setpriority and the raw ioprio_set syscall (all async-signal-safe) run between fork
+            // and exec.
             unsafe {
                 self.cmd.pre_exec(move || {
                     for &fd in &fds {
                         if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
                             return Err(std::io::Error::last_os_error());
                         }
+                    }
+                    if low {
+                        libc::setpriority(libc::PRIO_PROCESS, 0, 19);
+                        // IOPRIO_WHO_PROCESS = 1, IOPRIO_CLASS_IDLE = 3 in the class bits (<< 13)
+                        libc::syscall(libc::SYS_ioprio_set, 1, 0, 3 << 13);
                     }
                     Ok(())
                 });
@@ -386,6 +408,22 @@ mod tests {
         // still close-on-exec in this process: other children do not get it
         let o = Run::new("sh").args(["-c", &probe]).io(Io::Capture, Io::Null).run().unwrap();
         assert_eq!(o.stdout, b"closed\n");
+    }
+
+    #[test]
+    fn low_priority_and_current_dir() {
+        let d = tempfile::tempdir().unwrap();
+        let o = Run::new("sh")
+            .args(["-c", "pwd; cut -d' ' -f19 /proc/self/stat"])
+            .current_dir(d.path())
+            .low_priority()
+            .io(Io::Capture, Io::Null)
+            .run()
+            .unwrap();
+        let out = String::from_utf8_lossy(&o.stdout).into_owned();
+        let mut lines = out.lines();
+        assert_eq!(Path::new(lines.next().unwrap()), std::fs::canonicalize(d.path()).unwrap());
+        assert_eq!(lines.next(), Some("19"), "niceness");
     }
 
     #[test]
