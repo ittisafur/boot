@@ -224,6 +224,8 @@ A damaged directory listing (tree blob) can't be rebuilt; heal reports it lost a
 - A copy that fails with a corruption error (`ciphertext verification failed`, `hash mismatch`, `Detected data
   corruption`) is not retried. Push runs `heal` once and retries that tag.
 - The other tags keep pushing either way.
+- A tag held for verification doesn't fail the push (exit 0), but the push doesn't count as successful: `last-push.ts`
+  stays as it was, so the 24 h "not pushed" alert still fires if verification never gets to run.
 
 | Setting | Default | Effect |
 |---|---|---|

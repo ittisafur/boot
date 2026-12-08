@@ -482,11 +482,15 @@ fn verify_gate_runs_check_only_when_due_and_holds_unverified_tags() {
     t.file("latest-works.json", &format!(r#"[{{"id":"{b}","tags":["works"],"time":"2026-12-01T00:00:00Z"}}]"#));
     t.snap_file(&b, 5);
     stamp(60);
+    std::fs::write(t.p("state/last-push.ts"), "1000\n").unwrap();
     let o = push();
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
     assert!(String::from_utf8_lossy(&o.stdout).contains("push works: waiting for verification"), "{}", text(&o));
     assert_eq!((t.checks(), t.copies()), (0, 1), "{}", text(&o));
     assert_eq!(t.state("pushed.ids"), format!("{a}\n"));
+    // a waiting tag is not a successful push: last-push.ts stays, so the 24 h push alert can still fire
+    assert!(String::from_utf8_lossy(&o.stdout).contains("push: ok, 1 tag(s) waiting for verification"), "{}", text(&o));
+    assert_eq!(t.state("last-push.ts"), "1000\n");
 
     // the same snapshot once the last verify is older than the interval: check runs, then the copy
     stamp(7200);

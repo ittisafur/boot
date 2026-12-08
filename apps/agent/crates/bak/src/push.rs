@@ -106,11 +106,15 @@ pub fn cmd_push(ctx: &mut Ctx) -> Result<i32> {
         }
     }
     let mut rc = 0;
+    // tags held by the verify gate: not a failure (rc stays 0), but not a successful push either, so last-push.ts
+    // stays put and push_alert_check still fires if verification never gets to run (e.g. tag locks always busy)
+    let mut waiting = 0;
     let mut corrupt: Vec<&str> = Vec::new();
     for t in ALL_TAGS {
         local_forget_tag(ctx, t);
         match push_tag(ctx, t, gate.as_ref()) {
-            OK | WAITING => {}
+            OK => {}
+            WAITING => waiting += 1,
             OFFLINE => {
                 if verify_damage {
                     corrupt_alert(ctx, &[], heal.log.as_deref());
@@ -128,7 +132,8 @@ pub fn cmd_push(ctx: &mut Ctx) -> Result<i32> {
         reopen_after_heal(ctx, &mut gate);
         for t in corrupt {
             match push_tag(ctx, t, gate.as_ref()) {
-                OK | WAITING => {}
+                OK => {}
+                WAITING => waiting += 1,
                 OFFLINE => {
                     push_alert_check(ctx);
                     return Ok(0);
@@ -147,7 +152,9 @@ pub fn cmd_push(ctx: &mut Ctx) -> Result<i32> {
         rc = 1;
         corrupt_alert(ctx, &damaged, heal.log.as_deref());
     }
-    if rc == 0 {
+    if rc == 0 && waiting > 0 {
+        say(&format!("push: ok, {waiting} tag(s) waiting for verification (last-push.ts unchanged)"));
+    } else if rc == 0 {
         ctx.write_now("last-push.ts")?;
         let _ = std::fs::remove_file(ctx.state("push-alert.ts"));
         let _ = std::fs::remove_file(ctx.state("corrupt-alert.ts"));
