@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/cover.jpg" alt="Boot: rebuild my workstation with one command. Secrets stay encrypted and unlock only on my machine." width="100%" />
+</p>
+
 # boot
 
 A one-command rebuild of my developer workstation (Omarchy, an Arch Linux setup). A fresh machine runs
